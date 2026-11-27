@@ -6,7 +6,7 @@ import { errorMessage } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 
 import { useRowSelected, treeSelection } from "./selectionStore";
-import { guideOffsets, rowPadding } from "./treeLayout";
+import { rowPadding } from "./treeLayout";
 
 function indent(level: number) {
   return { paddingLeft: rowPadding(level) };
@@ -57,9 +57,8 @@ export function TreeRow({
       data-tree-row=""
       data-level={level}
       title={label}
-      style={indent(level)}
       className={cn(
-        "group hover:bg-accent/50 focus-visible:bg-accent data-[selected]:bg-accent relative mx-1.5 flex h-7 w-[calc(100%-0.75rem)] items-center gap-1 rounded-md pr-2 text-left text-[13px] outline-none",
+        "group hover:bg-accent/50 focus-visible:bg-accent data-[selected]:bg-accent mx-1.5 flex h-7 w-[calc(100%-0.75rem)] items-center gap-1 rounded-md pr-2 text-left text-[13px] outline-none",
         emphasis ? "text-foreground font-medium" : "text-foreground/80",
         dimmed && "text-muted-foreground",
         className,
@@ -74,14 +73,7 @@ export function TreeRow({
         onFocus?.(event);
       }}
     >
-      {guideOffsets(level).map((offset) => (
-        <span
-          key={offset}
-          aria-hidden
-          className="bg-border pointer-events-none absolute inset-y-0 w-px"
-          style={{ left: offset }}
-        />
-      ))}
+      <span aria-hidden className="shrink-0" style={{ width: rowPadding(level) }} />
       <ChevronRight
         className={cn(
           "text-muted-foreground size-3 shrink-0 transition-transform",
@@ -95,13 +87,13 @@ export function TreeRow({
           <span className="absolute -right-0.5 -bottom-0.5 flex">{leading}</span>
         )}
       </span>
-      <span className="truncate">
+      <span className="max-w-[70%] shrink-0 truncate">
         {highlight ? <HighlightedText text={label} normalizedTerm={highlight} /> : label}
       </span>
       {trailing !== undefined && (
         <span
           className={cn(
-            "text-muted-foreground ml-auto shrink-0 pl-2 text-[11px]",
+            "text-muted-foreground ml-auto min-w-0 truncate pl-2 text-[11px]",
             trailingOnHover && "opacity-0 transition-opacity group-hover:opacity-100",
           )}
         >
