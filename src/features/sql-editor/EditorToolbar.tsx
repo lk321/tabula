@@ -1,0 +1,67 @@
+import { Play, Square } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+
+interface EditorToolbarProps {
+  database: string | null;
+  production: boolean;
+  running: boolean;
+  checking: boolean;
+  onRun: () => void;
+  onRunAll: () => void;
+  onStop: () => void;
+}
+
+export function EditorToolbar({
+  database,
+  production,
+  running,
+  checking,
+  onRun,
+  onRunAll,
+  onStop,
+}: EditorToolbarProps) {
+  return (
+    <div className="border-border flex h-9 shrink-0 items-center gap-3 border-b px-2">
+      {running ? (
+        <Button
+          size="sm"
+          variant="destructive"
+          className="h-7 gap-1.5"
+          title="Stop ⌘."
+          onClick={onStop}
+        >
+          <Square className="size-3.5" />
+          Stop
+          <span className="text-[10px] opacity-70">⌘.</span>
+        </Button>
+      ) : (
+        <Button
+          size="sm"
+          className="h-7 gap-1.5"
+          title="Run statement ⌘↵"
+          disabled={checking}
+          onClick={onRun}
+        >
+          <Play className="size-3.5" />
+          Run
+          <span className="text-primary-foreground/70 text-[10px]">⌘↵</span>
+        </Button>
+      )}
+      <Button
+        size="sm"
+        variant="secondary"
+        className="h-7 gap-1.5"
+        title="Run all ⌘⇧↵"
+        disabled={running || checking}
+        onClick={onRunAll}
+      >
+        Run all
+        <span className="text-muted-foreground text-[10px]">⌘⇧↵</span>
+      </Button>
+      <span className="text-muted-foreground text-xs">{database ?? "default database"}</span>
+      {production && <Badge variant="destructive">PRODUCTION</Badge>}
+    </div>
+  );
+}

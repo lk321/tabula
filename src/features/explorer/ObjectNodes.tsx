@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Code, Columns3, Eye, Folder, KeyRound, SquareFunction, Table2 } from "lucide-react";
+import { Columns3, Folder, KeyRound } from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -12,14 +12,8 @@ import { objectLabel, openDataTab, openSqlTab, useTabs } from "@/features/worksp
 import { ipc, queryKeys } from "@/lib/ipc";
 import type { DbObject } from "@/types/ipc";
 
+import { OBJECT_ICONS } from "./objectIcons";
 import { TreeRow, TreeStatus } from "./TreeRow";
-
-const OBJECT_ICONS = {
-  table: Table2,
-  view: Eye,
-  procedure: Code,
-  function: SquareFunction,
-};
 
 function ColumnRows({ connectionId, object, level }: NodeProps) {
   const columns = useQuery({
@@ -65,6 +59,7 @@ function ObjectNode({ connectionId, object, level }: NodeProps) {
       icon={OBJECT_ICONS[object.kind]}
       label={objectLabel(object)}
       expanded={hasColumns ? expanded : undefined}
+      data-openable={hasColumns ? "" : undefined}
       onClick={() => {
         if (hasColumns) setExpanded((value) => !value);
       }}

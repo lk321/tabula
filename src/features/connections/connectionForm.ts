@@ -32,6 +32,7 @@ export interface ConnectionFormState {
   database: string;
   sslMode: SslMode;
   trustServerCertificate: boolean;
+  production: boolean;
 }
 
 export type ConnectionFormAction =
@@ -43,7 +44,8 @@ export type ConnectionFormAction =
   | { type: "setEngine"; engine: Engine }
   | { type: "setSslMode"; sslMode: SslMode }
   | { type: "setTrustCertificate"; value: boolean }
-  | { type: "setClearPassword"; value: boolean };
+  | { type: "setClearPassword"; value: boolean }
+  | { type: "setProduction"; value: boolean };
 
 export function initialFormState(connection: ConnectionConfig | null): ConnectionFormState {
   if (!connection) {
@@ -58,6 +60,7 @@ export function initialFormState(connection: ConnectionConfig | null): Connectio
       database: "",
       sslMode: "preferred",
       trustServerCertificate: false,
+      production: false,
     };
   }
   return {
@@ -71,6 +74,7 @@ export function initialFormState(connection: ConnectionConfig | null): Connectio
     database: connection.database ?? "",
     sslMode: connection.sslMode,
     trustServerCertificate: connection.trustServerCertificate,
+    production: connection.production,
   };
 }
 
@@ -93,6 +97,8 @@ export function connectionFormReducer(
       return { ...state, sslMode: action.sslMode };
     case "setTrustCertificate":
       return { ...state, trustServerCertificate: action.value };
+    case "setProduction":
+      return { ...state, production: action.value };
     case "setClearPassword":
       return {
         ...state,
@@ -132,6 +138,11 @@ export function toConnectionInput(
     database: database === "" ? null : database,
     sslMode: state.sslMode,
     trustServerCertificate: state.trustServerCertificate,
+    production: state.production,
     password: passwordValue(state, connection !== null),
   };
+}
+
+export function engineLabel(engine: Engine): string {
+  return ENGINE_OPTIONS.find((option) => option.value === engine)?.label ?? engine;
 }

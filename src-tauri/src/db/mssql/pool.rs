@@ -1,3 +1,4 @@
+use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use crate::db::types::{ConnectionConfig, SslMode};
 
 pub type MssqlClient = Client<Compat<TcpStream>>;
 
+const SPID_SQL: &str = "SELECT @@SPID";
 const MAX_POOL_SIZE: u32 = 5;
 const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(20);
 const APPLICATION_NAME: &str = "DataForge";
@@ -44,12 +46,69 @@ impl Failures {
     }
 }
 
+pub struct MssqlConn {
+    client: MssqlClient,
+    spid: i16,
+    poisoned: bool,
+}
+
+impl MssqlConn {
+    async fn adopt(mut client: MssqlClient) -> Result<Self, Error> {
+        let row = client
+            .simple_query(SPID_SQL)
+            .await?
+            .into_row()
+            .await?
+            .ok_or_else(|| Error::Protocol("@@SPID returned no row".into()))?;
+        let spid = row
+            .try_get::<i16, _>(0)?
+            .ok_or_else(|| Error::Protocol("@@SPID returned NULL".into()))?;
+        Ok(Self {
+            client,
+            spid,
+            poisoned: false,
+        })
+    }
+
+    pub fn spid(&self) -> i16 {
+        self.spid
+    }
+
+    pub async fn exclusive<T>(&mut self, op: impl AsyncFnOnce(&mut MssqlClient) -> T) -> T {
+        self.poisoned = true;
+        let output = op(&mut self.client).await;
+        self.poisoned = false;
+        output
+    }
+}
+
+impl Deref for MssqlConn {
+    type Target = MssqlClient;
+
+    fn deref(&self) -> &MssqlClient {
+        &self.client
+    }
+}
+
+impl DerefMut for MssqlConn {
+    fn deref_mut(&mut self) -> &mut MssqlClient {
+        &mut self.client
+    }
+}
+
 pub struct TiberiusManager {
     config: Config,
     failures: Arc<Failures>,
 }
 
 impl TiberiusManager {
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            failures: Arc::new(Failures::default()),
+        }
+    }
+
     async fn open(&self) -> Result<MssqlClient, Error> {
         let tcp = TcpStream::connect_named(&self.config).await?;
         match handshake(self.config.clone(), tcp).await {
@@ -71,11 +130,14 @@ async fn handshake(config: Config, tcp: TcpStream) -> Result<MssqlClient, Error>
 }
 
 impl ManageConnection for TiberiusManager {
-    type Connection = MssqlClient;
+    type Connection = MssqlConn;
     type Error = Error;
 
     async fn connect(&self) -> Result<Self::Connection, Self::Error> {
-        let result = self.open().await;
+        let result = match self.open().await {
+            Ok(client) => MssqlConn::adopt(client).await,
+            Err(error) => Err(error),
+        };
         if let Err(error) = &result {
             self.failures.record(describe(error));
         }
@@ -87,8 +149,8 @@ impl ManageConnection for TiberiusManager {
         Ok(())
     }
 
-    fn has_broken(&self, _conn: &mut Self::Connection) -> bool {
-        false
+    fn has_broken(&self, conn: &mut Self::Connection) -> bool {
+        conn.poisoned
     }
 }
 
@@ -121,11 +183,8 @@ pub fn build_config(connection: &ConnectionConfig) -> Config {
 }
 
 pub fn build_pool(config: Config) -> (Pool<TiberiusManager>, Arc<Failures>) {
-    let failures = Arc::new(Failures::default());
-    let manager = TiberiusManager {
-        config,
-        failures: Arc::clone(&failures),
-    };
+    let manager = TiberiusManager::new(config);
+    let failures = Arc::clone(&manager.failures);
     let pool = Pool::builder()
         .max_size(MAX_POOL_SIZE)
         .min_idle(0)

@@ -28,6 +28,8 @@ import { ipc, queryKeys } from "@/lib/ipc";
 import type { ConnectionConfig } from "@/types/ipc";
 
 import { DatabaseNode } from "./DatabaseNode";
+import { connectionRowProps } from "./connectionRow";
+import { StatusDot } from "./StatusDot";
 import { TreeRow, TreeStatus } from "./TreeRow";
 
 interface ConnectionNodeProps {
@@ -57,7 +59,8 @@ export function ConnectionNode({ connection, onEdit }: ConnectionNodeProps) {
             icon={Server}
             label={connection.name}
             expanded={expanded}
-            title={`${connection.host}:${String(connection.port)}`}
+            leading={<StatusDot query={databases} />}
+            {...connectionRowProps(connection)}
             onClick={() => {
               setExpanded((value) => !value);
             }}

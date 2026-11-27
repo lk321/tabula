@@ -1,4 +1,6 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use mysql_async::Opts;
 use tabula_lib::db::driver::DatabaseDriver;
@@ -8,6 +10,7 @@ use tabula_lib::db::types::{
 };
 use tabula_lib::db::value::Value;
 use tabula_lib::error::AppError;
+use tokio_util::sync::CancellationToken;
 
 static TABLE_COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -31,6 +34,7 @@ fn fixture() -> Option<Fixture> {
         database: Some(database.clone()),
         ssl_mode: SslMode::Disabled,
         trust_server_certificate: false,
+        production: false,
     };
     Some(Fixture { config, database })
 }
@@ -44,6 +48,7 @@ fn options(database: &str, max_rows: usize) -> QueryOptions {
     QueryOptions {
         database: Some(database.to_owned()),
         max_rows,
+        ..QueryOptions::default()
     }
 }
 
@@ -283,5 +288,119 @@ async fn sql_errors_map_to_query_errors() {
         .await
         .unwrap_err();
     assert!(matches!(error, AppError::Query(_)));
+    driver.close().await;
+}
+
+fn cancellable(database: &str, token: &CancellationToken) -> QueryOptions {
+    QueryOptions {
+        cancel: token.clone(),
+        ..options(database, 100)
+    }
+}
+
+#[tokio::test]
+async fn cancel_interrupts_sleep_and_pool_stays_healthy() {
+    let Some(fixture) = fixture() else { return };
+    let driver = Arc::new(MySqlDriver::new(fixture.config).unwrap());
+    let token = CancellationToken::new();
+    let opts = cancellable(&fixture.database, &token);
+    let runner = Arc::clone(&driver);
+    let started = Instant::now();
+    let handle = tokio::spawn(async move { runner.execute_query("SELECT SLEEP(30)", &opts).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    token.cancel();
+    let result = handle.await.unwrap();
+    assert!(matches!(result, Err(AppError::Cancelled(_))));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let sets = driver
+        .execute_query("SELECT 1", &options(&fixture.database, 10))
+        .await
+        .unwrap();
+    assert_eq!(sets[0].rows.len(), 1);
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn pre_cancelled_token_returns_cancelled_immediately() {
+    let Some(fixture) = fixture() else { return };
+    let driver = MySqlDriver::new(fixture.config).unwrap();
+    let token = CancellationToken::new();
+    token.cancel();
+    let started = Instant::now();
+    let result = driver
+        .execute_query("SELECT SLEEP(30)", &cancellable(&fixture.database, &token))
+        .await;
+    assert!(matches!(result, Err(AppError::Cancelled(_))));
+    assert!(started.elapsed() < Duration::from_millis(500));
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn cancel_works_when_pool_is_saturated() {
+    let Some(fixture) = fixture() else { return };
+    let driver = Arc::new(MySqlDriver::new(fixture.config).unwrap());
+    let tokens: Vec<CancellationToken> = (0..5).map(|_| CancellationToken::new()).collect();
+    let handles: Vec<_> = tokens
+        .iter()
+        .map(|token| {
+            let runner = Arc::clone(&driver);
+            let opts = cancellable(&fixture.database, token);
+            tokio::spawn(async move { runner.execute_query("SELECT SLEEP(30)", &opts).await })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let started = Instant::now();
+    tokens[0].cancel();
+    let first = handles.into_iter().next().unwrap().await.unwrap();
+    assert!(matches!(first, Err(AppError::Cancelled(_))));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    for token in &tokens[1..] {
+        token.cancel();
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn search_finds_tables_views_and_escapes_wildcards() {
+    let Some(fixture) = fixture() else { return };
+    let driver = MySqlDriver::new(fixture.config).unwrap();
+    let opts = options(&fixture.database, 100);
+    let suffix = unique_table();
+    let table = format!("{suffix}_ab_c");
+    let decoy = format!("{suffix}_abxc");
+    let view = format!("{suffix}_ab_c_view");
+    for sql in [
+        format!("CREATE TABLE `{table}` (id INT)"),
+        format!("CREATE TABLE `{decoy}` (id INT)"),
+        format!("CREATE VIEW `{view}` AS SELECT id FROM `{table}`"),
+    ] {
+        driver.execute_query(&sql, &opts).await.unwrap();
+    }
+
+    let found = driver
+        .search_objects(&format!("{suffix}_AB_C"), 50)
+        .await
+        .unwrap();
+    let kinds: Vec<(String, ObjectKind)> = found
+        .iter()
+        .map(|entry| (entry.id.name.clone(), entry.kind))
+        .collect();
+    assert_eq!(kinds[0], (table.clone(), ObjectKind::Table));
+    assert!(kinds.contains(&(view.clone(), ObjectKind::View)));
+    assert!(!kinds.iter().any(|(name, _)| *name == decoy));
+    assert_eq!(found[0].id.database, fixture.database);
+    assert_eq!(found[0].id.schema, None);
+
+    let limited = driver.search_objects(&suffix, 1).await.unwrap();
+    assert_eq!(limited.len(), 1);
+
+    for sql in [
+        format!("DROP VIEW `{view}`"),
+        format!("DROP TABLE `{table}`"),
+        format!("DROP TABLE `{decoy}`"),
+    ] {
+        driver.execute_query(&sql, &opts).await.unwrap();
+    }
     driver.close().await;
 }

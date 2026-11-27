@@ -12,6 +12,7 @@ export interface ConnectionConfig {
   database: string | null;
   sslMode: SslMode;
   trustServerCertificate: boolean;
+  production: boolean;
 }
 
 export interface ConnectionInput extends ConnectionConfig {
@@ -86,6 +87,23 @@ export interface QueryOutcome {
 export interface QueryOptions {
   database: string | null;
   maxRows: number;
+  queryId: string;
+  confirmed: boolean;
+}
+
+export type GuardKind =
+  | "deleteWithoutWhere"
+  | "updateWithoutWhere"
+  | "drop"
+  | "truncate"
+  | "alter"
+  | "productionWrite"
+  | "unanalyzable";
+
+export interface GuardWarning {
+  kind: GuardKind;
+  statement: string;
+  message: string;
 }
 
 export interface Page {
@@ -93,7 +111,7 @@ export interface Page {
   limit: number;
 }
 
-export type AppErrorKind = "connection" | "query" | "notFound" | "storage";
+export type AppErrorKind = "connection" | "query" | "notFound" | "storage" | "cancelled" | "guard";
 
 export interface AppError {
   kind: AppErrorKind;

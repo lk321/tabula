@@ -1,6 +1,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 use super::value::Value;
 
@@ -33,6 +34,8 @@ pub struct ConnectionConfig {
     pub database: Option<String>,
     pub ssl_mode: SslMode,
     pub trust_server_certificate: bool,
+    #[serde(default)]
+    pub production: bool,
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -48,6 +51,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("database", &self.database)
             .field("ssl_mode", &self.ssl_mode)
             .field("trust_server_certificate", &self.trust_server_certificate)
+            .field("production", &self.production)
             .finish()
     }
 }
@@ -165,11 +169,37 @@ pub struct QueryOutcome {
     pub elapsed_ms: u64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryOptions {
     pub database: Option<String>,
     pub max_rows: usize,
+    #[serde(default)]
+    pub query_id: String,
+    #[serde(default)]
+    pub confirmed: bool,
+    #[serde(skip)]
+    pub cancel: CancellationToken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GuardKind {
+    DeleteWithoutWhere,
+    UpdateWithoutWhere,
+    Drop,
+    Truncate,
+    Alter,
+    ProductionWrite,
+    Unanalyzable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardWarning {
+    pub kind: GuardKind,
+    pub statement: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -190,6 +220,28 @@ mod tests {
         assert_eq!(set.rows.len(), 3);
         assert!(set.has_more);
         assert!(!ResultSet::with_rows(Vec::new(), vec![vec![Value::Null]], 3).has_more);
+    }
+
+    #[test]
+    fn legacy_config_without_production_loads() {
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "1", "name": "old", "engine": "mssql", "host": "db", "port": 1433,
+            "username": "sa", "database": null, "sslMode": "required",
+            "trustServerCertificate": true
+        }))
+        .unwrap();
+        assert!(!config.production);
+    }
+
+    #[test]
+    fn query_options_accept_ipc_payload() {
+        let options: QueryOptions = serde_json::from_value(serde_json::json!({
+            "database": "app", "maxRows": 10, "queryId": "q1", "confirmed": true
+        }))
+        .unwrap();
+        assert_eq!(options.query_id, "q1");
+        assert!(options.confirmed);
+        assert!(!options.cancel.is_cancelled());
     }
 
     #[test]

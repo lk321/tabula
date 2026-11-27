@@ -1,4 +1,5 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tabula_lib::db::driver::DatabaseDriver;
 use tabula_lib::db::mssql::MssqlDriver;
@@ -7,6 +8,7 @@ use tabula_lib::db::types::{
 };
 use tabula_lib::db::value::Value;
 use tabula_lib::error::AppError;
+use tokio_util::sync::CancellationToken;
 
 fn parse_ado(url: &str) -> ConnectionConfig {
     let mut config = ConnectionConfig {
@@ -20,6 +22,7 @@ fn parse_ado(url: &str) -> ConnectionConfig {
         database: None,
         ssl_mode: SslMode::Preferred,
         trust_server_certificate: false,
+        production: false,
     };
     for pair in url.split(';').filter(|pair| !pair.trim().is_empty()) {
         let Some((key, value)) = pair.split_once('=') else {
@@ -69,6 +72,7 @@ fn tempdb(max_rows: usize) -> QueryOptions {
     QueryOptions {
         database: Some("tempdb".to_owned()),
         max_rows,
+        ..QueryOptions::default()
     }
 }
 
@@ -353,9 +357,228 @@ async fn query_options_select_the_database() {
             &QueryOptions {
                 database: Some("master".to_owned()),
                 max_rows: 1,
+                ..QueryOptions::default()
             },
         )
         .await
         .unwrap();
     assert_eq!(in_master[0].rows[0][0], Value::Text("master".to_owned()));
+}
+
+fn master() -> QueryOptions {
+    QueryOptions {
+        database: Some("master".to_owned()),
+        max_rows: 100,
+        ..QueryOptions::default()
+    }
+}
+
+async fn scalar_int(driver: &MssqlDriver, sql: &str) -> Option<i64> {
+    let sets = driver.execute_query(sql, &master()).await.unwrap();
+    match sets.first()?.rows.first()?.first()? {
+        Value::Int(value) => Some(*value),
+        _ => None,
+    }
+}
+
+async fn spid_of(driver: &MssqlDriver) -> i64 {
+    scalar_int(driver, "SELECT CAST(@@SPID AS bigint)")
+        .await
+        .unwrap()
+}
+
+async fn plant_marker(driver: &MssqlDriver) {
+    driver
+        .execute_query("CREATE TABLE #session_marker (id int)", &master())
+        .await
+        .unwrap();
+}
+
+async fn marker_survives(driver: &MssqlDriver) -> bool {
+    scalar_int(
+        driver,
+        "SELECT CAST(CASE WHEN OBJECT_ID('tempdb..#session_marker') IS NULL THEN 0 ELSE 1 END AS bigint)",
+    )
+    .await
+    == Some(1)
+}
+
+async fn running_spid(observer: &MssqlDriver, marker: &str) -> Option<i64> {
+    let sql = format!(
+        "SELECT TOP 1 CAST(r.session_id AS bigint) FROM sys.dm_exec_requests r \
+         CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t \
+         WHERE r.session_id <> @@SPID AND t.text LIKE N'%{marker}%'"
+    );
+    scalar_int(observer, &sql).await
+}
+
+async fn session_login(observer: &MssqlDriver, spid: i64) -> Option<String> {
+    let sql = format!(
+        "SELECT CONVERT(nvarchar(40), login_time, 126) FROM sys.dm_exec_sessions \
+         WHERE session_id = {spid}"
+    );
+    let sets = observer.execute_query(&sql, &master()).await.unwrap();
+    match sets.first()?.rows.first()?.first()? {
+        Value::Text(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn e2_cancel_abandons_the_batch_and_never_reuses_the_connection() {
+    let Some(config) = env_config() else { return };
+    let driver = Arc::new(MssqlDriver::new(config.clone()).unwrap());
+    let observer = MssqlDriver::new(config).unwrap();
+    plant_marker(&driver).await;
+    let before = spid_of(&driver).await;
+    assert!(marker_survives(&driver).await);
+    let marker = unique_name("cancelmark");
+    let token = CancellationToken::new();
+    let options = QueryOptions {
+        cancel: token.clone(),
+        ..master()
+    };
+    let sql = format!("WAITFOR DELAY '00:00:30'; SELECT N'{marker}'");
+    let runner = {
+        let driver = Arc::clone(&driver);
+        tokio::spawn(async move { driver.execute_query(&sql, &options).await })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let login = session_login(&observer, before).await;
+    assert!(login.is_some());
+    let running = running_spid(&observer, &marker).await;
+    assert_eq!(
+        running,
+        Some(before),
+        "the batch must run on the pooled session"
+    );
+
+    let cancelled_at = Instant::now();
+    token.cancel();
+    let outcome = runner.await.unwrap();
+    assert!(
+        matches!(outcome, Err(AppError::Cancelled(_))),
+        "{outcome:?}"
+    );
+    assert!(
+        cancelled_at.elapsed() < Duration::from_secs(2),
+        "cancel took {:?}",
+        cancelled_at.elapsed()
+    );
+
+    assert!(
+        !marker_survives(&driver).await,
+        "the cancelled session must not be reused"
+    );
+
+    let mut gone = false;
+    for _ in 0..20 {
+        if session_login(&observer, before).await != login {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(
+        gone,
+        "the original session {before} is still alive on the server"
+    );
+}
+
+#[tokio::test]
+async fn pre_cancelled_token_returns_cancelled_without_running() {
+    let Some(config) = env_config() else { return };
+    let driver = MssqlDriver::new(config).unwrap();
+    let token = CancellationToken::new();
+    token.cancel();
+    let options = QueryOptions {
+        cancel: token,
+        ..master()
+    };
+    let started = Instant::now();
+    let outcome = driver
+        .execute_query("WAITFOR DELAY '00:00:30'", &options)
+        .await;
+    assert!(matches!(outcome, Err(AppError::Cancelled(_))));
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert_eq!(
+        scalar_int(&driver, "SELECT CAST(1 AS bigint)").await,
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn dropped_execution_poisons_the_connection() {
+    let Some(config) = env_config() else { return };
+    let driver = MssqlDriver::new(config).unwrap();
+    plant_marker(&driver).await;
+    assert!(marker_survives(&driver).await);
+    let abandoned = tokio::time::timeout(
+        Duration::from_millis(300),
+        driver.execute_query("WAITFOR DELAY '00:00:10'", &master()),
+    )
+    .await;
+    assert!(abandoned.is_err());
+    assert!(!marker_survives(&driver).await);
+}
+
+#[tokio::test]
+async fn search_finds_tables_and_views_across_databases() {
+    let Some(config) = env_config() else { return };
+    let driver = MssqlDriver::new(config.clone()).unwrap();
+    let scoped = MssqlDriver::new(config).unwrap();
+    let database = unique_name("df_search");
+    let stem = unique_name("srch");
+    let decoy = stem.replace('_', "X");
+    let in_db = QueryOptions {
+        database: Some(database.clone()),
+        ..master()
+    };
+    driver
+        .execute_query(&format!("CREATE DATABASE [{database}]"), &master())
+        .await
+        .unwrap();
+    for sql in [
+        format!("CREATE TABLE dbo.[{stem}] (id int)"),
+        format!("CREATE TABLE dbo.[t_{stem}] (id int)"),
+        format!("CREATE TABLE dbo.[{decoy}] (id int)"),
+        format!("CREATE VIEW dbo.[v_{stem}] AS SELECT 1 AS x"),
+    ] {
+        scoped.execute_query(&sql, &in_db).await.unwrap();
+    }
+
+    let all = driver.search_objects(&stem, 50).await;
+    let first = driver.search_objects(&stem, 1).await;
+    let none = driver.search_objects("zz_no_such_object_zz", 50).await;
+    let wildcard = driver.search_objects("%", 50).await;
+
+    driver
+        .execute_query(
+            &format!(
+                "ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; \
+                 DROP DATABASE [{database}]"
+            ),
+            &master(),
+        )
+        .await
+        .unwrap();
+
+    let all = all.unwrap();
+    let ours: Vec<_> = all.iter().filter(|o| o.id.database == database).collect();
+    let names: Vec<&str> = ours.iter().map(|o| o.id.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [stem.clone(), format!("t_{stem}"), format!("v_{stem}")]
+    );
+    assert!(ours.iter().all(|o| o.id.schema.as_deref() == Some("dbo")));
+    assert_eq!(ours[1].kind, ObjectKind::Table);
+    assert_eq!(ours[2].kind, ObjectKind::View);
+    assert!(!names.contains(&decoy.as_str()));
+
+    let first = first.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id.name, stem);
+
+    assert!(none.unwrap().is_empty());
+    assert!(wildcard.unwrap().iter().all(|o| o.id.name.contains('%')));
 }

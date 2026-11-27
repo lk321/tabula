@@ -4,14 +4,16 @@ mod pool;
 mod query;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
-use bb8::{Pool, PooledConnection, RunError};
+use bb8::{ManageConnection, Pool, PooledConnection, RunError};
 
 use self::metadata::{
     list_databases, list_objects, load_columns, page_sql, primary_key_columns, quote_ident,
+    search_objects,
 };
-use self::pool::{Failures, TiberiusManager, build_config, build_pool, describe};
+use self::pool::{Failures, MssqlClient, TiberiusManager, build_config, build_pool, describe};
 use self::query::{last_row_count, query_error, run_batch, use_database};
 use crate::db::driver::DatabaseDriver;
 use crate::db::types::{
@@ -20,23 +22,46 @@ use crate::db::types::{
 };
 use crate::error::{AppError, AppResult};
 
+const KILL_TIMEOUT: Duration = Duration::from_secs(2);
 const VERSION_SQL: &str = "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128))";
 
 pub struct MssqlDriver {
     default_database: Option<String>,
     pool: Pool<TiberiusManager>,
     failures: Arc<Failures>,
+    killer: TiberiusManager,
 }
 
 impl MssqlDriver {
     pub fn new(config: ConnectionConfig) -> AppResult<Self> {
-        let (pool, failures) = build_pool(build_config(&config));
+        let tiberius_config = build_config(&config);
+        let killer = TiberiusManager::new(tiberius_config.clone());
+        let (pool, failures) = build_pool(tiberius_config);
         let default_database = config.database.filter(|name| !name.is_empty());
         Ok(Self {
             default_database,
             pool,
             failures,
+            killer,
         })
+    }
+
+    async fn kill_session(&self, spid: i16) {
+        let kill = async {
+            let Ok(mut conn) = self.killer.connect().await else {
+                return;
+            };
+            let _ = conn
+                .exclusive(async |client| {
+                    client
+                        .simple_query(format!("KILL {spid}"))
+                        .await?
+                        .into_results()
+                        .await
+                })
+                .await;
+        };
+        let _ = tokio::time::timeout(KILL_TIMEOUT, kill).await;
     }
 
     async fn checkout(&self) -> AppResult<PooledConnection<'_, TiberiusManager>> {
@@ -51,76 +76,127 @@ impl MssqlDriver {
     }
 }
 
+async fn run_query(
+    client: &mut MssqlClient,
+    database: Option<&str>,
+    sql: &str,
+    max_rows: usize,
+) -> AppResult<Vec<ResultSet>> {
+    if let Some(database) = database {
+        use_database(client, format!("USE {}", quote_ident(database)))
+            .await
+            .map_err(query_error)?;
+    }
+    let sets = run_batch(client, sql, max_rows)
+        .await
+        .map_err(query_error)?;
+    if !sets.is_empty() {
+        return Ok(sets);
+    }
+    let affected = last_row_count(client).await.map_err(query_error)?;
+    Ok(vec![ResultSet::affected(affected)])
+}
+
 #[async_trait]
 impl DatabaseDriver for MssqlDriver {
     async fn test_connection(&self) -> AppResult<ServerInfo> {
         let mut conn = self.checkout().await?;
-        let row = conn
-            .simple_query(VERSION_SQL)
-            .await
-            .map_err(query_error)?
-            .into_row()
-            .await
-            .map_err(query_error)?;
-        let version = row
-            .as_ref()
-            .and_then(|row| row.try_get::<&str, _>(0).ok().flatten())
-            .unwrap_or_default()
-            .to_owned();
-        Ok(ServerInfo {
-            product: "SQL Server".to_owned(),
-            version,
+        conn.exclusive(async |client| {
+            let row = client
+                .simple_query(VERSION_SQL)
+                .await
+                .map_err(query_error)?
+                .into_row()
+                .await
+                .map_err(query_error)?;
+            let version = row
+                .as_ref()
+                .and_then(|row| row.try_get::<&str, _>(0).ok().flatten())
+                .unwrap_or_default()
+                .to_owned();
+            Ok(ServerInfo {
+                product: "SQL Server".to_owned(),
+                version,
+            })
         })
+        .await
     }
 
     async fn get_databases(&self) -> AppResult<Vec<DatabaseInfo>> {
         let mut conn = self.checkout().await?;
-        list_databases(&mut conn).await
+        conn.exclusive(async |client| list_databases(client).await)
+            .await
     }
 
     async fn get_tables(&self, database: &str) -> AppResult<Vec<DbObject>> {
         let mut conn = self.checkout().await?;
-        list_objects(&mut conn, database).await
+        conn.exclusive(async |client| list_objects(client, database).await)
+            .await
     }
 
     async fn get_columns(&self, object: &ObjectRef) -> AppResult<Vec<ColumnInfo>> {
         let mut conn = self.checkout().await?;
-        let columns = load_columns(&mut conn, object).await?;
+        let columns = conn
+            .exclusive(async |client| load_columns(client, object).await)
+            .await?;
         Ok(columns.into_iter().map(|column| column.info).collect())
     }
 
     async fn execute_query(&self, sql: &str, options: &QueryOptions) -> AppResult<Vec<ResultSet>> {
-        let mut conn = self.checkout().await?;
+        if options.cancel.is_cancelled() {
+            return Err(AppError::cancelled());
+        }
+        let mut conn = tokio::select! {
+            biased;
+            () = options.cancel.cancelled() => return Err(AppError::cancelled()),
+            checked_out = self.checkout() => checked_out?,
+        };
+        let spid = conn.spid();
         let database = options
             .database
             .as_deref()
             .or(self.default_database.as_deref());
-        if let Some(database) = database {
-            use_database(&mut conn, format!("USE {}", quote_ident(database)))
-                .await
-                .map_err(query_error)?;
+        let finished = {
+            let work = conn
+                .exclusive(async |client| run_query(client, database, sql, options.max_rows).await);
+            tokio::select! {
+                biased;
+                result = work => Some(result),
+                () = options.cancel.cancelled() => None,
+            }
+        };
+        if let Some(result) = finished {
+            return result;
         }
-        let sets = run_batch(&mut conn, sql, options.max_rows)
+        self.kill_session(spid).await;
+        drop(conn);
+        Err(AppError::cancelled())
+    }
+
+    async fn search_objects(&self, term: &str, limit: u32) -> AppResult<Vec<DbObject>> {
+        let mut conn = self.checkout().await?;
+        conn.exclusive(async |client| search_objects(client, term, limit).await)
             .await
-            .map_err(query_error)?;
-        if !sets.is_empty() {
-            return Ok(sets);
-        }
-        let affected = last_row_count(&mut conn).await.map_err(query_error)?;
-        Ok(vec![ResultSet::affected(affected)])
+    }
+
+    fn dialect(&self) -> &'static dyn sqlparser::dialect::Dialect {
+        &sqlparser::dialect::MsSqlDialect {}
     }
 
     async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet> {
         let mut conn = self.checkout().await?;
-        let columns = load_columns(&mut conn, object).await?;
-        let sql = page_sql(object, page, &primary_key_columns(&columns));
-        let limit = usize::try_from(page.limit).unwrap_or(usize::MAX - 1);
-        run_batch(&mut conn, &sql, limit)
-            .await
-            .map_err(query_error)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| AppError::query("the page query returned no result set"))
+        conn.exclusive(async |client| {
+            let columns = load_columns(client, object).await?;
+            let sql = page_sql(object, page, &primary_key_columns(&columns));
+            let limit = usize::try_from(page.limit).unwrap_or(usize::MAX - 1);
+            run_batch(client, &sql, limit)
+                .await
+                .map_err(query_error)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| AppError::query("the page query returned no result set"))
+        })
+        .await
     }
 
     async fn close(&self) {}
@@ -143,6 +219,7 @@ mod tests {
             database: None,
             ssl_mode: SslMode::Preferred,
             trust_server_certificate: true,
+            production: false,
         }
     }
 
@@ -150,6 +227,20 @@ mod tests {
     fn construction_is_lazy_and_needs_no_runtime() {
         assert!(MssqlDriver::new(config("unreachable.invalid")).is_ok());
         assert!(MssqlDriver::new(config("host\\SQLEXPRESS")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn pre_cancelled_query_never_touches_the_server() {
+        let mut unreachable = config("127.0.0.1");
+        unreachable.port = 1;
+        let driver = MssqlDriver::new(unreachable).unwrap();
+        let options = QueryOptions::default();
+        options.cancel.cancel();
+        let error = driver
+            .execute_query("SELECT 1", &options)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Cancelled(_)));
     }
 
     #[tokio::test]

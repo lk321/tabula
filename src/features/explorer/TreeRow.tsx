@@ -1,6 +1,7 @@
 import { ChevronRight, Loader2, type LucideIcon } from "lucide-react";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 
+import { HighlightedText } from "@/components/HighlightedText";
 import { errorMessage } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 
@@ -19,6 +20,9 @@ interface TreeRowProps extends Omit<ComponentProps<"button">, "children"> {
   dimmed?: boolean;
   trailing?: string;
   iconClassName?: string;
+  highlight?: string;
+  leading?: ReactNode;
+  badge?: string;
 }
 
 export function TreeRow({
@@ -29,13 +33,21 @@ export function TreeRow({
   dimmed = false,
   trailing,
   iconClassName,
+  highlight,
+  leading,
+  badge,
   className,
   ...props
 }: TreeRowProps) {
   return (
     <button
       type="button"
+      role="treeitem"
+      aria-selected={false}
+      aria-level={level + 1}
       aria-expanded={expanded}
+      data-tree-row=""
+      data-level={level}
       style={indent(level)}
       className={cn(
         "hover:bg-accent focus-visible:bg-accent flex h-6 w-full items-center gap-1 pr-2 text-left text-[13px] outline-none",
@@ -52,7 +64,15 @@ export function TreeRow({
         )}
       />
       <Icon className={cn("size-3.5 shrink-0", iconClassName)} />
-      <span className="truncate">{label}</span>
+      {leading}
+      <span className="truncate">
+        {highlight ? <HighlightedText text={label} normalizedTerm={highlight} /> : label}
+      </span>
+      {badge !== undefined && (
+        <span className="shrink-0 rounded-sm bg-red-500/15 px-1 text-[10px] leading-4 font-semibold text-red-400">
+          {badge}
+        </span>
+      )}
       {trailing !== undefined && (
         <span className="text-muted-foreground ml-auto shrink-0 text-xs">{trailing}</span>
       )}

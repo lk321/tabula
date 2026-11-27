@@ -1,37 +1,39 @@
-import { useMutation } from "@tanstack/react-query";
-import { useCallback, useRef } from "react";
+import { useMemo, useReducer, type Dispatch } from "react";
 
-import { ipc } from "@/lib/ipc";
 import type { SqlEditorTabState } from "@/features/workspace/tabs";
+import { errorMessage, ipc, isAppError } from "@/lib/ipc";
+
+import { createRunController } from "./runController";
+import { initialRunState, runReducer, type RunAction } from "./runMachine";
 
 const MAX_ROWS = 10_000;
 
-export function useRunQuery(tab: SqlEditorTabState) {
-  const runningRef = useRef(false);
-  const mutation = useMutation({
-    mutationFn: (sql: string) =>
-      ipc.executeQuery(tab.connectionId, sql, { database: tab.database, maxRows: MAX_ROWS }),
-    retry: 0,
-    onSettled: () => {
-      runningRef.current = false;
-    },
+function buildController(
+  connectionId: string,
+  database: string | null,
+  dispatch: Dispatch<RunAction>,
+) {
+  return createRunController({
+    checkQuery: (sql) => ipc.checkQuery(connectionId, sql),
+    executeQuery: (sql, queryId, confirmed) =>
+      ipc.executeQuery(connectionId, sql, { database, maxRows: MAX_ROWS, queryId, confirmed }),
+    cancelQuery: ipc.cancelQuery,
+    dispatch,
+    newId: () => crypto.randomUUID(),
+    now: () => Date.now(),
+    describeError: (error) => ({
+      message: errorMessage(error),
+      cancelled: isAppError(error) && error.kind === "cancelled",
+    }),
   });
-  const { mutate } = mutation;
+}
 
-  const run = useCallback(
-    (sql: string) => {
-      if (runningRef.current || sql.trim() === "") return;
-      runningRef.current = true;
-      mutate(sql);
-    },
-    [mutate],
+export function useRunQuery(tab: SqlEditorTabState) {
+  const [state, dispatch] = useReducer(runReducer, initialRunState);
+  const { connectionId, database } = tab;
+  const controller = useMemo(
+    () => buildController(connectionId, database, dispatch),
+    [connectionId, database],
   );
-
-  return {
-    run,
-    outcome: mutation.data,
-    error: mutation.error,
-    isPending: mutation.isPending,
-    submittedAt: mutation.submittedAt,
-  };
+  return { state, ...controller };
 }

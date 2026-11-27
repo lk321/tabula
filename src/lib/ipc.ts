@@ -7,6 +7,7 @@ import type {
   ConnectionInput,
   DatabaseInfo,
   DbObject,
+  GuardWarning,
   ObjectRef,
   Page,
   QueryOptions,
@@ -31,9 +32,21 @@ export const ipc = {
     invoke<QueryOutcome>("execute_query", { connectionId, sql, options }),
   fetchRows: (connectionId: string, object: ObjectRef, page: Page) =>
     invoke<ResultSet>("fetch_rows", { connectionId, object, page }),
+  checkQuery: (connectionId: string, sql: string) =>
+    invoke<GuardWarning[]>("check_query", { connectionId, sql }),
+  cancelQuery: (queryId: string) => invoke<null>("cancel_query", { queryId }),
+  searchObjects: (connectionId: string, term: string, limit: number) =>
+    invoke<DbObject[]>("search_objects", { connectionId, term, limit }),
 };
 
-const ERROR_KINDS = new Set<unknown>(["connection", "query", "notFound", "storage"]);
+const ERROR_KINDS = new Set<unknown>([
+  "connection",
+  "query",
+  "notFound",
+  "storage",
+  "cancelled",
+  "guard",
+]);
 
 export function isAppError(error: unknown): error is AppError {
   return (
@@ -60,6 +73,8 @@ export const queryKeys = {
     ["connection", connectionId, "tables", database] as const,
   columns: (connectionId: string, object: ObjectRef) =>
     ["connection", connectionId, "columns", object.database, object.schema, object.name] as const,
+  search: (connectionId: string, term: string) =>
+    ["connection", connectionId, "search", term] as const,
   rows: (connectionId: string, object: ObjectRef, page: Page) =>
     [
       "connection",

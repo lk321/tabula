@@ -99,6 +99,7 @@ mod tests {
             database: None,
             ssl_mode: SslMode::Preferred,
             trust_server_certificate: false,
+            production: false,
         }
     }
 

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use sqlparser::dialect::Dialect;
 
 use super::mssql::MssqlDriver;
 use super::mysql::MySqlDriver;
@@ -18,6 +19,8 @@ pub trait DatabaseDriver: Send + Sync {
     async fn get_columns(&self, object: &ObjectRef) -> AppResult<Vec<ColumnInfo>>;
     async fn execute_query(&self, sql: &str, options: &QueryOptions) -> AppResult<Vec<ResultSet>>;
     async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet>;
+    async fn search_objects(&self, term: &str, limit: u32) -> AppResult<Vec<DbObject>>;
+    fn dialect(&self) -> &'static dyn Dialect;
     async fn close(&self);
 }
 

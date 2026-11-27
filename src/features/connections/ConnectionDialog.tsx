@@ -26,11 +26,10 @@ import {
   ENGINE_OPTIONS,
   initialFormState,
   isEngine,
-  isSslMode,
-  SSL_OPTIONS,
   toConnectionInput,
   validateForm,
 } from "./connectionForm";
+import { SecuritySection } from "./SecuritySection";
 import { useSaveConnection, useTestConnection } from "./useConnectionMutations";
 
 interface ConnectionDialogProps {
@@ -169,37 +168,7 @@ function ConnectionForm({
           }}
         />
       </Field>
-      <Field label="SSL mode" id="conn-ssl">
-        <Select
-          value={form.sslMode}
-          onValueChange={(value) => {
-            if (isSslMode(value)) dispatch({ type: "setSslMode", sslMode: value });
-          }}
-        >
-          <SelectTrigger id="conn-ssl" className="w-full">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {SSL_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Field>
-      <div className="flex items-center gap-2">
-        <Checkbox
-          id="conn-trust"
-          checked={form.trustServerCertificate}
-          onCheckedChange={(checked) => {
-            dispatch({ type: "setTrustCertificate", value: checked === true });
-          }}
-        />
-        <Label htmlFor="conn-trust" className="text-xs">
-          Trust server certificate
-        </Label>
-      </div>
+      <SecuritySection form={form} dispatch={dispatch} />
       <div className="text-destructive h-4 text-xs">{error}</div>
       <DialogFooter>
         <Button

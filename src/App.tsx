@@ -1,10 +1,9 @@
-import { Plus } from "lucide-react";
 import { useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ConnectionDialog } from "@/features/connections/ConnectionDialog";
-import { ObjectExplorer } from "@/features/explorer/ObjectExplorer";
+import { Sidebar } from "@/features/explorer/Sidebar";
+import { CommandPalette } from "@/features/search/CommandPalette";
 import { TabsProvider } from "@/features/workspace/TabsProvider";
 import { Workspace } from "@/features/workspace/Workspace";
 import type { ConnectionConfig } from "@/types/ipc";
@@ -22,27 +21,14 @@ export default function App() {
       <div className="bg-background text-foreground h-full w-full">
         <ResizablePanelGroup orientation="horizontal">
           <ResizablePanel defaultSize="22%" minSize="15%" className="bg-sidebar">
-            <div className="flex h-full flex-col">
-              <div className="border-border flex h-8 shrink-0 items-center justify-between border-b pr-1 pl-3">
-                <span className="text-[13px] font-semibold">DataForge</span>
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="New connection"
-                  title="New connection"
-                  onClick={() => {
-                    setDialog({ open: true, connection: null });
-                  }}
-                >
-                  <Plus />
-                </Button>
-              </div>
-              <ObjectExplorer
-                onEditConnection={(connection) => {
-                  setDialog({ open: true, connection });
-                }}
-              />
-            </div>
+            <Sidebar
+              onNewConnection={() => {
+                setDialog({ open: true, connection: null });
+              }}
+              onEditConnection={(connection) => {
+                setDialog({ open: true, connection });
+              }}
+            />
           </ResizablePanel>
           <ResizableHandle />
           <ResizablePanel defaultSize="78%" minSize="30%">
@@ -58,6 +44,7 @@ export default function App() {
           setDialog((current) => ({ ...current, open }));
         }}
       />
+      <CommandPalette />
     </TabsProvider>
   );
 }

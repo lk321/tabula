@@ -3,7 +3,8 @@ mod metadata;
 
 use async_trait::async_trait;
 use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
+use mysql_async::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
+use std::time::Duration;
 
 use self::convert::{convert_value, result_column};
 use crate::db::driver::DatabaseDriver;
@@ -15,6 +16,7 @@ use crate::error::{AppError, AppResult};
 
 pub struct MySqlDriver {
     pool: Pool,
+    opts: Opts,
 }
 
 impl MySqlDriver {
@@ -22,16 +24,18 @@ impl MySqlDriver {
         let constraints = PoolConstraints::new(0, 5)
             .ok_or_else(|| AppError::connection("invalid pool constraints"))?;
         let ssl_opts = ssl_opts(config.ssl_mode, config.trust_server_certificate);
-        let opts = OptsBuilder::default()
+        let opts: Opts = OptsBuilder::default()
             .ip_or_hostname(config.host)
             .tcp_port(config.port)
             .user(Some(config.username))
             .pass(config.password)
             .db_name(config.database)
             .ssl_opts(ssl_opts)
-            .pool_opts(PoolOpts::default().with_constraints(constraints));
+            .pool_opts(PoolOpts::default().with_constraints(constraints))
+            .into();
         Ok(Self {
-            pool: Pool::new(opts),
+            pool: Pool::new(opts.clone()),
+            opts,
         })
     }
 
@@ -76,13 +80,34 @@ impl DatabaseDriver for MySqlDriver {
     }
 
     async fn execute_query(&self, sql: &str, options: &QueryOptions) -> AppResult<Vec<ResultSet>> {
-        let mut conn = self.connection().await?;
-        if let Some(database) = &options.database {
-            conn.query_drop(format!("USE {}", quote_ident(database)))
-                .await
-                .map_err(query_error)?;
+        if options.cancel.is_cancelled() {
+            return Err(AppError::cancelled());
         }
-        run_query(&mut conn, sql, options.max_rows).await
+        let mut conn = tokio::select! {
+            conn = self.connection() => conn?,
+            () = options.cancel.cancelled() => return Err(AppError::cancelled()),
+        };
+        let connection_id = conn.id();
+        let batch = run_batch(&mut conn, sql, options);
+        tokio::pin!(batch);
+        tokio::select! {
+            result = &mut batch => result,
+            () = options.cancel.cancelled() => {
+                if kill_query(&self.opts, connection_id).await {
+                    let _ = tokio::time::timeout(KILL_GRACE, &mut batch).await;
+                }
+                Err(AppError::cancelled())
+            }
+        }
+    }
+
+    async fn search_objects(&self, term: &str, limit: u32) -> AppResult<Vec<DbObject>> {
+        let mut conn = self.connection().await?;
+        metadata::search_objects(&mut conn, term, limit).await
+    }
+
+    fn dialect(&self) -> &'static dyn sqlparser::dialect::Dialect {
+        &sqlparser::dialect::MySqlDialect {}
     }
 
     async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet> {
@@ -97,6 +122,41 @@ impl DatabaseDriver for MySqlDriver {
     async fn close(&self) {
         let _ = self.pool.clone().disconnect().await;
     }
+}
+
+const KILL_GRACE: Duration = Duration::from_secs(5);
+
+async fn run_batch(
+    conn: &mut Conn,
+    sql: &str,
+    options: &QueryOptions,
+) -> AppResult<Vec<ResultSet>> {
+    if let Some(database) = &options.database {
+        conn.query_drop(format!("USE {}", quote_ident(database)))
+            .await
+            .map_err(query_error)?;
+    }
+    run_query(conn, sql, options.max_rows).await
+}
+
+const KILL_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn kill_query(opts: &Opts, connection_id: u32) -> bool {
+    tokio::time::timeout(KILL_TIMEOUT, kill_query_now(opts, connection_id))
+        .await
+        .unwrap_or(false)
+}
+
+async fn kill_query_now(opts: &Opts, connection_id: u32) -> bool {
+    let Ok(mut side) = Conn::new(opts.clone()).await else {
+        return false;
+    };
+    let done = side
+        .query_drop(format!("KILL QUERY {connection_id}"))
+        .await
+        .is_ok();
+    let _ = side.disconnect().await;
+    done
 }
 
 fn ssl_opts(mode: SslMode, trust_server_certificate: bool) -> Option<SslOpts> {

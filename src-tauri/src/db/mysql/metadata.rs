@@ -88,6 +88,62 @@ pub async fn list_columns(conn: &mut Conn, object: &ObjectRef) -> AppResult<Vec<
         .collect())
 }
 
+pub async fn search_objects(conn: &mut Conn, term: &str, limit: u32) -> AppResult<Vec<DbObject>> {
+    let lowered = term.to_lowercase();
+    let pattern = format!("%{}%", escape_like(&lowered));
+    let rows: Vec<(String, String, String)> = conn
+        .exec(
+            SEARCH_SQL,
+            (pattern.as_str(), pattern.as_str(), lowered.as_str(), limit),
+        )
+        .await
+        .map_err(query_error)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(database, name, raw_kind)| {
+            object_kind(&raw_kind).map(|kind| DbObject {
+                id: ObjectRef {
+                    database,
+                    schema: None,
+                    name,
+                },
+                kind,
+            })
+        })
+        .collect())
+}
+
+const SEARCH_SQL: &str = "SELECT db, name, kind FROM ( \
+    SELECT CAST(TABLE_SCHEMA AS CHAR CHARACTER SET utf8mb4) AS db, \
+           CAST(TABLE_NAME AS CHAR CHARACTER SET utf8mb4) AS name, \
+           CAST(TABLE_TYPE AS CHAR CHARACTER SET utf8mb4) AS kind \
+    FROM information_schema.TABLES \
+    WHERE TABLE_TYPE IN ('BASE TABLE', 'VIEW') \
+      AND TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
+      AND LOWER(TABLE_NAME) LIKE ? ESCAPE '\\\\' \
+    UNION ALL \
+    SELECT CAST(ROUTINE_SCHEMA AS CHAR CHARACTER SET utf8mb4), \
+           CAST(ROUTINE_NAME AS CHAR CHARACTER SET utf8mb4), \
+           CAST(ROUTINE_TYPE AS CHAR CHARACTER SET utf8mb4) \
+    FROM information_schema.ROUTINES \
+    WHERE ROUTINE_TYPE IN ('PROCEDURE', 'FUNCTION') \
+      AND ROUTINE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
+      AND LOWER(ROUTINE_NAME) LIKE ? ESCAPE '\\\\' \
+) AS matches \
+ORDER BY (LOWER(name) = ?) DESC, CHAR_LENGTH(name), name \
+LIMIT ?";
+
+fn escape_like(term: &str) -> String {
+    let mut escaped = String::with_capacity(term.len());
+    for ch in term.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
 fn object_kind(raw: &str) -> Option<ObjectKind> {
     match raw {
         "BASE TABLE" => Some(ObjectKind::Table),
@@ -110,6 +166,12 @@ fn kind_rank(kind: ObjectKind) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_like_escapes_wildcards_and_backslash() {
+        assert_eq!(escape_like("a_b%c\\d"), "a\\_b\\%c\\\\d");
+        assert_eq!(escape_like("plain"), "plain");
+    }
 
     #[test]
     fn maps_information_schema_kinds() {

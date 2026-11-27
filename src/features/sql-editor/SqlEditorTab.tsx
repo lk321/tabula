@@ -1,64 +1,86 @@
 import { MSSQL, MySQL, sql } from "@codemirror/lang-sql";
 import CodeMirror, { EditorView, Prec, keymap } from "@uiw/react-codemirror";
-import { Play } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import type { SqlEditorTabState } from "@/features/workspace/tabs";
 import { useConnection } from "@/lib/queries";
 
+import { EditorToolbar } from "./EditorToolbar";
+import { GuardDialog } from "./GuardDialog";
 import { ResultsPanel } from "./ResultsPanel";
+import { statementHighlight } from "./statementHighlight";
+import { statementAt } from "./statements";
 import { useRunQuery } from "./useRunQuery";
 
 function sqlToRun(view: EditorView): string {
   const { from, to } = view.state.selection.main;
-  return from === to ? view.state.doc.toString() : view.state.sliceDoc(from, to);
+  if (from !== to) return view.state.sliceDoc(from, to);
+  return statementAt(view.state.doc.toString(), from)?.text ?? "";
 }
 
 export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
   const connection = useConnection(tab.connectionId);
   const [text, setText] = useState("");
   const viewRef = useRef<EditorView | null>(null);
-  const { run, outcome, error, isPending, submittedAt } = useRunQuery(tab);
+  const { state, request, confirm, dismiss, stop } = useRunQuery(tab);
   const engine = connection.data?.engine;
+  const production = connection.data?.production ?? false;
 
   const extensions = useMemo(
     () => [
       sql({ dialect: engine === "mssql" ? MSSQL : engine === "mysql" ? MySQL : undefined }),
+      statementHighlight,
       Prec.highest(
         keymap.of([
           {
             key: "Mod-Enter",
             run: (view) => {
-              run(sqlToRun(view));
+              void request(sqlToRun(view));
+              return true;
+            },
+          },
+          {
+            key: "Mod-Shift-Enter",
+            run: (view) => {
+              void request(view.state.doc.toString());
+              return true;
+            },
+          },
+          {
+            key: "Mod-.",
+            run: () => {
+              stop();
               return true;
             },
           },
         ]),
       ),
     ],
-    [engine, run],
+    [engine, request, stop],
   );
 
   function onRunClick() {
-    if (viewRef.current) run(sqlToRun(viewRef.current));
+    if (viewRef.current) void request(sqlToRun(viewRef.current));
+  }
+
+  function onRunAllClick() {
+    if (viewRef.current) void request(viewRef.current.state.doc.toString());
   }
 
   return (
     <ResizablePanelGroup orientation="vertical" className="h-full">
       <ResizablePanel defaultSize={45} minSize={15}>
         <div className="flex h-full min-h-0 flex-col">
-          <div className="border-border flex h-9 shrink-0 items-center gap-3 border-b px-2">
-            <Button size="sm" className="h-7 gap-1.5" disabled={isPending} onClick={onRunClick}>
-              <Play className="size-3.5" />
-              Run
-              <span className="text-primary-foreground/70 text-[10px]">⌘↵</span>
-            </Button>
-            <span className="text-muted-foreground text-xs">
-              {tab.database ?? "default database"}
-            </span>
-          </div>
+          <EditorToolbar
+            database={tab.database}
+            production={production}
+            running={state.status === "running"}
+            checking={state.status === "checking" || state.status === "confirming"}
+            onRun={onRunClick}
+            onRunAll={onRunAllClick}
+            onStop={stop}
+          />
           <div className="min-h-0 flex-1">
             <CodeMirror
               value={text}
@@ -77,13 +99,14 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
       </ResizablePanel>
       <ResizableHandle />
       <ResizablePanel defaultSize={55} minSize={15}>
-        <ResultsPanel
-          outcome={outcome}
-          error={error}
-          isPending={isPending}
-          submittedAt={submittedAt}
-        />
+        <ResultsPanel state={state} />
       </ResizablePanel>
+      <GuardDialog
+        warnings={state.status === "confirming" ? state.warnings : null}
+        production={production}
+        onConfirm={confirm}
+        onCancel={dismiss}
+      />
     </ResizablePanelGroup>
   );
 }

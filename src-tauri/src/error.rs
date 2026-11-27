@@ -13,6 +13,10 @@ pub enum AppError {
     NotFound(String),
     #[error("storage error: {0}")]
     Storage(String),
+    #[error("{0}")]
+    Cancelled(String),
+    #[error("{0}")]
+    Guard(String),
 }
 
 impl AppError {
@@ -30,6 +34,14 @@ impl AppError {
 
     pub fn storage(err: impl Display) -> Self {
         Self::Storage(err.to_string())
+    }
+
+    pub fn cancelled() -> Self {
+        Self::Cancelled("Query cancelled".to_owned())
+    }
+
+    pub fn guard(reason: impl Display) -> Self {
+        Self::Guard(reason.to_string())
     }
 }
 

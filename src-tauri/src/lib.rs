@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod db;
 pub mod error;
+pub mod guard;
 pub mod state;
 pub mod storage;
 
@@ -31,8 +32,11 @@ pub fn run() {
             explorer::get_databases,
             explorer::get_tables,
             explorer::get_columns,
+            explorer::search_objects,
             query::execute_query,
             query::fetch_rows,
+            query::check_query,
+            query::cancel_query,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

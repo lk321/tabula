@@ -11,6 +11,9 @@ const LAST_SYSTEM_DATABASE_ID: i32 = 4;
 
 const DATABASES_SQL: &str = "SELECT name, database_id FROM sys.databases ORDER BY name";
 
+const SEARCHABLE_DATABASES_SQL: &str = "SELECT name FROM sys.databases \
+     WHERE state_desc = 'ONLINE' AND HAS_DBACCESS(name) = 1 AND database_id > 4 ORDER BY name";
+
 pub struct ColumnMeta {
     pub info: ColumnInfo,
     pub pk_ordinal: Option<i32>,
@@ -80,6 +83,47 @@ fn tables_sql(database: &str) -> String {
          ORDER BY CASE RTRIM(o.type) WHEN 'U' THEN 0 WHEN 'V' THEN 1 WHEN 'P' THEN 2 ELSE 3 END, \
          s.name, o.name"
     )
+}
+
+pub fn like_pattern(term: &str) -> String {
+    let mut pattern = String::with_capacity(term.len() + 2);
+    pattern.push('%');
+    for ch in term.chars() {
+        if matches!(ch, '\\' | '%' | '_' | '[') {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    pattern
+}
+
+pub fn search_sql(databases: &[String]) -> Option<String> {
+    if databases.is_empty() {
+        return None;
+    }
+    let branches = databases
+        .iter()
+        .map(|database| {
+            let db = quote_ident(database);
+            format!(
+                "SELECT N'{literal}' AS database_name, \
+                 s.name COLLATE DATABASE_DEFAULT AS schema_name, \
+                 o.name COLLATE DATABASE_DEFAULT AS object_name, \
+                 CAST(RTRIM(o.type) AS nvarchar(2)) AS type_code \
+                 FROM {db}.sys.objects o JOIN {db}.sys.schemas s ON s.schema_id = o.schema_id \
+                 WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V', 'P', 'FN', 'IF', 'TF') \
+                 AND o.name LIKE @P1 ESCAPE '\\'",
+                literal = database.replace('\'', "''"),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    Some(format!(
+        "SELECT TOP (@P2) database_name, schema_name, object_name, type_code FROM ({branches}) x \
+         ORDER BY CASE WHEN x.object_name = @P3 THEN 0 ELSE 1 END, LEN(x.object_name), \
+         x.object_name"
+    ))
 }
 
 fn columns_sql(database: &str) -> String {
@@ -168,6 +212,51 @@ pub async fn list_objects(client: &mut MssqlClient, database: &str) -> AppResult
     Ok(objects)
 }
 
+pub async fn search_objects(
+    client: &mut MssqlClient,
+    term: &str,
+    limit: u32,
+) -> AppResult<Vec<DbObject>> {
+    let databases = client
+        .simple_query(SEARCHABLE_DATABASES_SQL)
+        .await
+        .map_err(query_error)?
+        .into_first_result()
+        .await
+        .map_err(query_error)?
+        .iter()
+        .map(|row| text(row, 0))
+        .collect::<AppResult<Vec<_>>>()?;
+    let Some(sql) = search_sql(&databases) else {
+        return Ok(Vec::new());
+    };
+    let pattern = like_pattern(term);
+    let limit = i64::from(limit);
+    let params: [&dyn ToSql; 3] = [&pattern, &limit, &term];
+    let rows = client
+        .query(sql, &params)
+        .await
+        .map_err(query_error)?
+        .into_first_result()
+        .await
+        .map_err(query_error)?;
+    let mut objects = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let Some(kind) = object_kind(&text(row, 3)?) else {
+            continue;
+        };
+        objects.push(DbObject {
+            id: ObjectRef {
+                database: text(row, 0)?,
+                schema: Some(text(row, 1)?),
+                name: text(row, 2)?,
+            },
+            kind,
+        });
+    }
+    Ok(objects)
+}
+
 pub async fn load_columns(
     client: &mut MssqlClient,
     object: &ObjectRef,
@@ -238,6 +327,39 @@ mod tests {
         assert_eq!(quote_ident("plain"), "[plain]");
         assert_eq!(quote_ident("we]ird"), "[we]]ird]");
         assert_eq!(quote_ident("a]]b"), "[a]]]]b]");
+    }
+
+    #[test]
+    fn like_pattern_escapes_wildcards() {
+        assert_eq!(like_pattern("order"), "%order%");
+        assert_eq!(like_pattern("a_b"), "%a\\_b%");
+        assert_eq!(like_pattern("50%"), "%50\\%%");
+        assert_eq!(like_pattern("[x]"), "%\\[x]%");
+        assert_eq!(like_pattern("a\\b"), "%a\\\\b%");
+        assert_eq!(like_pattern(""), "%%");
+    }
+
+    #[test]
+    fn search_sql_is_none_without_databases() {
+        assert_eq!(search_sql(&[]), None);
+    }
+
+    #[test]
+    fn search_sql_unions_one_branch_per_database() {
+        let sql = search_sql(&["shop".to_owned(), "we]ird'db".to_owned()]).unwrap();
+        assert_eq!(sql.matches(" UNION ALL ").count(), 1);
+        assert!(sql.starts_with("SELECT TOP (@P2) "));
+        assert!(sql.contains("FROM [shop].sys.objects o JOIN [shop].sys.schemas s"));
+        assert!(sql.contains("FROM [we]]ird'db].sys.objects o JOIN [we]]ird'db].sys.schemas s"));
+        assert!(sql.contains("N'we]ird''db' AS database_name"));
+        assert_eq!(sql.matches("LIKE @P1 ESCAPE '\\'").count(), 2);
+        assert!(sql.contains("ORDER BY CASE WHEN x.object_name = @P3 THEN 0 ELSE 1 END"));
+    }
+
+    #[test]
+    fn search_sql_single_database_has_no_union() {
+        let sql = search_sql(&["shop".to_owned()]).unwrap();
+        assert!(!sql.contains("UNION ALL"));
     }
 
     #[test]
