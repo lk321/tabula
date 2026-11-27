@@ -16,7 +16,8 @@
     "format:check": "prettier --check .",
     "lint:rust": "cd src-tauri && cargo clippy --all-targets -- -D warnings",
     "format:rust": "cd src-tauri && cargo fmt",
-    "check": "npm run typecheck && npm run lint && npm run format:check && npm run test && npm run lint:rust"
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm run test && npm run lint:rust",
+    "icon:compile": "xcrun actool --quit-all-idle-servers >/dev/null 2>&1; T=$(mktemp -d) && xcrun actool src-tauri/icons/Tabula.icon --compile $T --output-format human-readable-text --errors --output-partial-info-plist $T/info.plist --app-icon Tabula --include-all-app-icons --enable-on-demand-resources NO --development-region en --target-device mac --minimum-deployment-target 11.0 --platform macosx </dev/null && cp $T/Assets.car src-tauri/icons/Assets.car && rm -rf $T"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
