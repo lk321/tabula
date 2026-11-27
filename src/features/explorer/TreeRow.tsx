@@ -1,0 +1,96 @@
+import { ChevronRight, Loader2, type LucideIcon } from "lucide-react";
+import type { ComponentProps } from "react";
+
+import { errorMessage } from "@/lib/ipc";
+import { cn } from "@/lib/utils";
+
+const INDENT_PX = 12;
+const BASE_PADDING_PX = 4;
+
+function indent(level: number) {
+  return { paddingLeft: BASE_PADDING_PX + level * INDENT_PX };
+}
+
+interface TreeRowProps extends Omit<ComponentProps<"button">, "children"> {
+  level: number;
+  icon: LucideIcon;
+  label: string;
+  expanded?: boolean;
+  dimmed?: boolean;
+  trailing?: string;
+  iconClassName?: string;
+}
+
+export function TreeRow({
+  level,
+  icon: Icon,
+  label,
+  expanded,
+  dimmed = false,
+  trailing,
+  iconClassName,
+  className,
+  ...props
+}: TreeRowProps) {
+  return (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      style={indent(level)}
+      className={cn(
+        "hover:bg-accent focus-visible:bg-accent flex h-6 w-full items-center gap-1 pr-2 text-left text-[13px] outline-none",
+        dimmed && "text-muted-foreground",
+        className,
+      )}
+      {...props}
+    >
+      <ChevronRight
+        className={cn(
+          "size-3 shrink-0 transition-transform",
+          expanded === undefined && "invisible",
+          expanded && "rotate-90",
+        )}
+      />
+      <Icon className={cn("size-3.5 shrink-0", iconClassName)} />
+      <span className="truncate">{label}</span>
+      {trailing !== undefined && (
+        <span className="text-muted-foreground ml-auto shrink-0 text-xs">{trailing}</span>
+      )}
+    </button>
+  );
+}
+
+interface TreeStatusProps {
+  level: number;
+  loading: boolean;
+  error: unknown;
+  onRetry: () => void;
+}
+
+export function TreeStatus({ level, loading, error, onRetry }: TreeStatusProps) {
+  if (loading) {
+    return (
+      <div style={indent(level)} className="flex h-6 items-center pl-5">
+        <Loader2 className="text-muted-foreground size-3 animate-spin" />
+      </div>
+    );
+  }
+  if (error !== null && error !== undefined) {
+    const message = errorMessage(error);
+    return (
+      <div style={indent(level)} className="text-destructive flex min-h-6 items-center gap-2 pr-2">
+        <span className="truncate pl-4 text-xs" title={message}>
+          {message}
+        </span>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="text-foreground hover:bg-accent shrink-0 rounded-sm px-1 text-xs underline"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+  return null;
+}

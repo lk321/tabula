@@ -1,0 +1,141 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Server } from "lucide-react";
+import { useState } from "react";
+
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import {
+  useDeleteConnection,
+  useDisconnectConnection,
+} from "@/features/connections/useConnectionMutations";
+import { openSqlTab, useTabs } from "@/features/workspace/tabs";
+import { ipc, queryKeys } from "@/lib/ipc";
+import type { ConnectionConfig } from "@/types/ipc";
+
+import { DatabaseNode } from "./DatabaseNode";
+import { TreeRow, TreeStatus } from "./TreeRow";
+
+interface ConnectionNodeProps {
+  connection: ConnectionConfig;
+  onEdit: (connection: ConnectionConfig) => void;
+}
+
+export function ConnectionNode({ connection, onEdit }: ConnectionNodeProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const { dispatch } = useTabs();
+  const queryClient = useQueryClient();
+  const disconnect = useDisconnectConnection();
+  const remove = useDeleteConnection();
+  const databases = useQuery({
+    queryKey: queryKeys.databases(connection.id),
+    queryFn: () => ipc.getDatabases(connection.id),
+    enabled: expanded,
+  });
+
+  return (
+    <>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <TreeRow
+            level={0}
+            icon={Server}
+            label={connection.name}
+            expanded={expanded}
+            title={`${connection.host}:${String(connection.port)}`}
+            onClick={() => {
+              setExpanded((value) => !value);
+            }}
+          />
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem
+            onSelect={() => {
+              dispatch(openSqlTab(connection.id, connection.database));
+            }}
+          >
+            New query
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => {
+              void queryClient.invalidateQueries({ queryKey: queryKeys.connection(connection.id) });
+            }}
+          >
+            Refresh
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => {
+              disconnect.mutate(connection.id);
+            }}
+          >
+            Disconnect
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            onSelect={() => {
+              onEdit(connection);
+            }}
+          >
+            Edit…
+          </ContextMenuItem>
+          <ContextMenuItem
+            variant="destructive"
+            onSelect={() => {
+              setConfirmDelete(true);
+            }}
+          >
+            Delete…
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+      {expanded && (
+        <>
+          <TreeStatus
+            level={1}
+            loading={databases.isPending}
+            error={databases.error}
+            onRetry={() => void databases.refetch()}
+          />
+          {databases.data?.map((database) => (
+            <DatabaseNode key={database.name} connectionId={connection.id} database={database} />
+          ))}
+        </>
+      )}
+      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete connection</AlertDialogTitle>
+            <AlertDialogDescription>
+              Delete &quot;{connection.name}&quot; and close its open tabs? This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                remove.mutate(connection.id);
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}

@@ -7,7 +7,7 @@ import { defineConfig } from "eslint/config";
 import tseslint from "typescript-eslint";
 
 export default defineConfig(
-  { ignores: ["dist", "src-tauri", ".conductor", "src/components/ui"] },
+  { ignores: ["dist", "src-tauri", ".conductor", ".claude", "src/components/ui"] },
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   tseslint.configs.stylisticTypeChecked,
