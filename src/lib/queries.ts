@@ -1,0 +1,15 @@
+import { useQuery } from "@tanstack/react-query";
+
+import { ipc, queryKeys } from "@/lib/ipc";
+
+export function useConnectionsQuery() {
+  return useQuery({ queryKey: queryKeys.connections, queryFn: ipc.listConnections });
+}
+
+export function useConnection(connectionId: string) {
+  return useQuery({
+    queryKey: queryKeys.connections,
+    queryFn: ipc.listConnections,
+    select: (connections) => connections.find((c) => c.id === connectionId) ?? null,
+  });
+}

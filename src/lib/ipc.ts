@@ -1,0 +1,74 @@
+import { invoke } from "@tauri-apps/api/core";
+
+import type {
+  AppError,
+  ColumnInfo,
+  ConnectionConfig,
+  ConnectionInput,
+  DatabaseInfo,
+  DbObject,
+  ObjectRef,
+  Page,
+  QueryOptions,
+  QueryOutcome,
+  ResultSet,
+  ServerInfo,
+} from "@/types/ipc";
+
+export const ipc = {
+  listConnections: () => invoke<ConnectionConfig[]>("list_connections"),
+  saveConnection: (input: ConnectionInput) =>
+    invoke<ConnectionConfig>("save_connection", { input }),
+  deleteConnection: (id: string) => invoke<null>("delete_connection", { id }),
+  testConnection: (input: ConnectionInput) => invoke<ServerInfo>("test_connection", { input }),
+  disconnect: (id: string) => invoke<null>("disconnect", { id }),
+  getDatabases: (connectionId: string) => invoke<DatabaseInfo[]>("get_databases", { connectionId }),
+  getTables: (connectionId: string, database: string) =>
+    invoke<DbObject[]>("get_tables", { connectionId, database }),
+  getColumns: (connectionId: string, object: ObjectRef) =>
+    invoke<ColumnInfo[]>("get_columns", { connectionId, object }),
+  executeQuery: (connectionId: string, sql: string, options: QueryOptions) =>
+    invoke<QueryOutcome>("execute_query", { connectionId, sql, options }),
+  fetchRows: (connectionId: string, object: ObjectRef, page: Page) =>
+    invoke<ResultSet>("fetch_rows", { connectionId, object, page }),
+};
+
+const ERROR_KINDS = new Set<unknown>(["connection", "query", "notFound", "storage"]);
+
+export function isAppError(error: unknown): error is AppError {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "kind" in error &&
+    "message" in error &&
+    ERROR_KINDS.has(error.kind) &&
+    typeof error.message === "string"
+  );
+}
+
+export function errorMessage(error: unknown): string {
+  if (isAppError(error)) return error.message;
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+export const queryKeys = {
+  connections: ["connections"] as const,
+  connection: (connectionId: string) => ["connection", connectionId] as const,
+  databases: (connectionId: string) => ["connection", connectionId, "databases"] as const,
+  tables: (connectionId: string, database: string) =>
+    ["connection", connectionId, "tables", database] as const,
+  columns: (connectionId: string, object: ObjectRef) =>
+    ["connection", connectionId, "columns", object.database, object.schema, object.name] as const,
+  rows: (connectionId: string, object: ObjectRef, page: Page) =>
+    [
+      "connection",
+      connectionId,
+      "rows",
+      object.database,
+      object.schema,
+      object.name,
+      page.offset,
+      page.limit,
+    ] as const,
+};

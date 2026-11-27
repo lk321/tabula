@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
+rust-version = "1.89"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -18,10 +19,35 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-opener = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+tauri = { version = "2.11.6", features = [] }
+tauri-plugin-opener = "2.5.5"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio-util = { version = "0.7.20", features = ["compat"] }
+futures-util = "0.3.34"
+async-trait = "0.1.92"
+thiserror = "2.0.21"
+mysql_async = { version = "0.37.1", default-features = false, features = ["default-rustls", "chrono", "rust_decimal"] }
+tiberius = { version = "0.13.0", default-features = false, features = ["tds80", "rustls", "chrono", "rust_decimal", "sql-browser-tokio"] }
+bb8 = "0.9.1"
+rust_decimal = "1.43.0"
+chrono = "0.4.45"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

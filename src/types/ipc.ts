@@ -1,0 +1,101 @@
+export type Engine = "mysql" | "mssql";
+
+export type SslMode = "disabled" | "preferred" | "required";
+
+export interface ConnectionConfig {
+  id: string;
+  name: string;
+  engine: Engine;
+  host: string;
+  port: number;
+  username: string;
+  database: string | null;
+  sslMode: SslMode;
+  trustServerCertificate: boolean;
+}
+
+export interface ConnectionInput extends ConnectionConfig {
+  password: string | null;
+}
+
+export interface ServerInfo {
+  product: string;
+  version: string;
+}
+
+export interface DatabaseInfo {
+  name: string;
+  isSystem: boolean;
+}
+
+export type ObjectKind = "table" | "view" | "procedure" | "function";
+
+export interface ObjectRef {
+  database: string;
+  schema: string | null;
+  name: string;
+}
+
+export interface DbObject extends ObjectRef {
+  kind: ObjectKind;
+}
+
+export type ColumnKind =
+  | "bool"
+  | "integer"
+  | "float"
+  | "decimal"
+  | "text"
+  | "json"
+  | "binary"
+  | "date"
+  | "time"
+  | "dateTime"
+  | "dateTimeTz"
+  | "uuid"
+  | "other";
+
+export interface ColumnInfo {
+  name: string;
+  dataType: string;
+  kind: ColumnKind;
+  nullable: boolean;
+  primaryKey: boolean;
+}
+
+export interface ResultColumn {
+  name: string;
+  dataType: string;
+  kind: ColumnKind;
+}
+
+export type CellValue = string | number | boolean | null;
+
+export interface ResultSet {
+  columns: ResultColumn[];
+  rows: CellValue[][];
+  rowsAffected: number | null;
+  hasMore: boolean;
+}
+
+export interface QueryOutcome {
+  results: ResultSet[];
+  elapsedMs: number;
+}
+
+export interface QueryOptions {
+  database: string | null;
+  maxRows: number;
+}
+
+export interface Page {
+  offset: number;
+  limit: number;
+}
+
+export type AppErrorKind = "connection" | "query" | "notFound" | "storage";
+
+export interface AppError {
+  kind: AppErrorKind;
+  message: string;
+}

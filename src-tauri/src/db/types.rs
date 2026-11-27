@@ -1,0 +1,192 @@
+use serde::{Deserialize, Serialize};
+
+use super::value::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    Mysql,
+    Mssql,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SslMode {
+    Disabled,
+    Preferred,
+    Required,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionConfig {
+    pub id: String,
+    pub name: String,
+    pub engine: Engine,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    #[serde(default, skip_serializing)]
+    pub password: Option<String>,
+    pub database: Option<String>,
+    pub ssl_mode: SslMode,
+    pub trust_server_certificate: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    pub product: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseInfo {
+    pub name: String,
+    pub is_system: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ObjectKind {
+    Table,
+    View,
+    Procedure,
+    Function,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectRef {
+    pub database: String,
+    pub schema: Option<String>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbObject {
+    #[serde(flatten)]
+    pub id: ObjectRef,
+    pub kind: ObjectKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ColumnKind {
+    Bool,
+    Integer,
+    Float,
+    Decimal,
+    Text,
+    Json,
+    Binary,
+    Date,
+    Time,
+    DateTime,
+    DateTimeTz,
+    Uuid,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnInfo {
+    pub name: String,
+    pub data_type: String,
+    pub kind: ColumnKind,
+    pub nullable: bool,
+    pub primary_key: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultColumn {
+    pub name: String,
+    pub data_type: String,
+    pub kind: ColumnKind,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultSet {
+    pub columns: Vec<ResultColumn>,
+    pub rows: Vec<Vec<Value>>,
+    pub rows_affected: Option<u64>,
+    pub has_more: bool,
+}
+
+impl ResultSet {
+    pub fn with_rows(columns: Vec<ResultColumn>, mut rows: Vec<Vec<Value>>, limit: usize) -> Self {
+        let has_more = rows.len() > limit;
+        rows.truncate(limit);
+        Self {
+            columns,
+            rows,
+            rows_affected: None,
+            has_more,
+        }
+    }
+
+    pub fn affected(rows_affected: u64) -> Self {
+        Self {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            rows_affected: Some(rows_affected),
+            has_more: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryOutcome {
+    pub results: Vec<ResultSet>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryOptions {
+    pub database: Option<String>,
+    pub max_rows: usize,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub offset: u64,
+    pub limit: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_rows_truncates_and_flags_more() {
+        let rows = (0..5).map(|i| vec![Value::Int(i)]).collect();
+        let set = ResultSet::with_rows(Vec::new(), rows, 3);
+        assert_eq!(set.rows.len(), 3);
+        assert!(set.has_more);
+        assert!(!ResultSet::with_rows(Vec::new(), vec![vec![Value::Null]], 3).has_more);
+    }
+
+    #[test]
+    fn password_never_serialized() {
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "1", "name": "local", "engine": "mysql", "host": "localhost", "port": 3306,
+            "username": "root", "password": "secret", "database": null,
+            "sslMode": "preferred", "trustServerCertificate": false
+        }))
+        .unwrap();
+        assert_eq!(config.password.as_deref(), Some("secret"));
+        assert!(
+            serde_json::to_value(&config)
+                .unwrap()
+                .get("password")
+                .is_none()
+        );
+    }
+}

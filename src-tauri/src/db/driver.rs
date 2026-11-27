@@ -1,0 +1,31 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use super::mssql::MssqlDriver;
+use super::mysql::MySqlDriver;
+use super::types::{
+    ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, Engine, ObjectRef, Page, QueryOptions,
+    ResultSet, ServerInfo,
+};
+use crate::error::AppResult;
+
+#[async_trait]
+pub trait DatabaseDriver: Send + Sync {
+    async fn test_connection(&self) -> AppResult<ServerInfo>;
+    async fn get_databases(&self) -> AppResult<Vec<DatabaseInfo>>;
+    async fn get_tables(&self, database: &str) -> AppResult<Vec<DbObject>>;
+    async fn get_columns(&self, object: &ObjectRef) -> AppResult<Vec<ColumnInfo>>;
+    async fn execute_query(&self, sql: &str, options: &QueryOptions) -> AppResult<Vec<ResultSet>>;
+    async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet>;
+    async fn close(&self);
+}
+
+pub type SharedDriver = Arc<dyn DatabaseDriver>;
+
+pub fn create_driver(config: ConnectionConfig) -> AppResult<SharedDriver> {
+    match config.engine {
+        Engine::Mysql => Ok(Arc::new(MySqlDriver::new(config)?)),
+        Engine::Mssql => Ok(Arc::new(MssqlDriver::new(config)?)),
+    }
+}
