@@ -1,8 +1,6 @@
 import { Search, X } from "lucide-react";
 import { useEffect, type KeyboardEvent, type RefObject } from "react";
 
-import { Input } from "@/components/ui/input";
-
 interface FilterInputProps {
   value: string;
   onChange: (value: string) => void;
@@ -45,14 +43,14 @@ export function FilterInput({ value, onChange, inputRef, onArrowDown }: FilterIn
   }
 
   return (
-    <div className="border-border relative shrink-0 border-b px-2 py-1.5">
-      <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-4 size-3.5 -translate-y-1/2" />
-      <Input
+    <div className="border-border relative flex h-10 shrink-0 items-center border-b px-3">
+      <Search className="text-muted-foreground pointer-events-none absolute left-5 size-4" />
+      <input
         ref={inputRef}
         value={value}
-        placeholder="Filter loaded items…"
+        placeholder="Search connections, databases, tables…"
         aria-label="Filter loaded items"
-        className="h-6 pr-6 pl-6 text-[13px]"
+        className="placeholder:text-muted-foreground h-full w-full min-w-0 bg-transparent pr-7 pl-7 text-[13px] outline-none"
         onChange={(event) => {
           onChange(event.target.value);
         }}
@@ -62,13 +60,13 @@ export function FilterInput({ value, onChange, inputRef, onArrowDown }: FilterIn
         <button
           type="button"
           aria-label="Clear filter"
-          className="text-muted-foreground hover:text-foreground absolute top-1/2 right-3.5 -translate-y-1/2"
+          className="text-muted-foreground hover:text-foreground absolute right-5"
           onClick={() => {
             onChange("");
             inputRef.current?.focus();
           }}
         >
-          <X className="size-3.5" />
+          <X className="size-4" />
         </button>
       )}
     </div>

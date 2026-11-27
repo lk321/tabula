@@ -1,5 +1,4 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Database } from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -12,6 +11,8 @@ import { openSqlTab, useTabs } from "@/features/workspace/tabs";
 import { ipc, queryKeys } from "@/lib/ipc";
 import type { DatabaseInfo, DbObject } from "@/types/ipc";
 
+import { TREE_ICONS } from "./objectIcons";
+import { databaseRowId } from "./rowIds";
 import { GroupNode } from "./ObjectNodes";
 import { TreeRow, TreeStatus } from "./TreeRow";
 
@@ -47,9 +48,9 @@ export function DatabaseNode({ connectionId, database }: DatabaseNodeProps) {
   });
   const grouped = groupObjects(tables.data ?? []);
   const groups = [
-    { label: "Tables", objects: grouped.tables },
-    { label: "Views", objects: grouped.views },
-    { label: "Routines", objects: grouped.routines },
+    { label: "Tables", icon: TREE_ICONS.tablesGroup, objects: grouped.tables },
+    { label: "Views", icon: TREE_ICONS.viewsGroup, objects: grouped.views },
+    { label: "Routines", icon: TREE_ICONS.routinesGroup, objects: grouped.routines },
   ];
 
   return (
@@ -57,8 +58,9 @@ export function DatabaseNode({ connectionId, database }: DatabaseNodeProps) {
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <TreeRow
+            rowId={databaseRowId(connectionId, database.name)}
             level={1}
-            icon={Database}
+            icon={TREE_ICONS.database}
             label={database.name}
             dimmed={database.isSystem}
             expanded={expanded}
@@ -100,7 +102,9 @@ export function DatabaseNode({ connectionId, database }: DatabaseNodeProps) {
                 <GroupNode
                   key={group.label}
                   connectionId={connectionId}
+                  databaseName={database.name}
                   label={group.label}
+                  icon={group.icon}
                   objects={group.objects}
                   level={2}
                 />

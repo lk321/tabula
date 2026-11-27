@@ -1,5 +1,4 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Columns3, Database, KeyRound, Server } from "lucide-react";
 
 import {
   ContextMenu,
@@ -10,7 +9,8 @@ import {
 import { objectLabel, openDataTab, openSqlTab, useTabs } from "@/features/workspace/tabs";
 import type { ConnectionConfig } from "@/types/ipc";
 
-import { OBJECT_ICONS } from "./objectIcons";
+import { OBJECT_ICONS, PRIMARY_KEY_CLASS, TREE_ICONS } from "./objectIcons";
+import { columnRowId, connectionRowId, databaseRowId, objectRowId } from "./rowIds";
 import { readSnapshot, useCacheVersion } from "./cacheSnapshot";
 import { connectionRowProps } from "./connectionRow";
 import {
@@ -41,6 +41,7 @@ function ObjectRows({
   const openable = object.kind === "table" || object.kind === "view";
   const row = (
     <TreeRow
+      rowId={objectRowId(connectionId, object)}
       level={2}
       icon={OBJECT_ICONS[object.kind]}
       label={objectLabel(object)}
@@ -79,9 +80,10 @@ function ObjectRows({
       {columns.map((column) => (
         <TreeRow
           key={column.name}
+          rowId={columnRowId(connectionId, object, column.name)}
           level={3}
-          icon={column.primaryKey ? KeyRound : Columns3}
-          iconClassName={column.primaryKey ? "text-primary" : "text-muted-foreground"}
+          icon={column.primaryKey ? TREE_ICONS.primaryKey : TREE_ICONS.column}
+          iconClassName={column.primaryKey ? PRIMARY_KEY_CLASS : undefined}
           label={column.name}
           highlight={term}
           trailing={column.dataType}
@@ -107,8 +109,9 @@ function DatabaseRows({
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <TreeRow
+            rowId={databaseRowId(connectionId, entry.database.name)}
             level={1}
-            icon={Database}
+            icon={TREE_ICONS.database}
             label={entry.database.name}
             highlight={term}
             dimmed={entry.database.isSystem}
@@ -148,12 +151,13 @@ function ConnectionRows({
   const { dispatch } = useTabs();
   const { connection } = entry;
   return (
-    <>
+    <div className="mt-1.5 first:mt-0">
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <TreeRow
+            rowId={connectionRowId(connection.id)}
             level={0}
-            icon={Server}
+            icon={TREE_ICONS.connection}
             label={connection.name}
             highlight={term}
             {...connectionRowProps(connection)}
@@ -184,7 +188,7 @@ function ConnectionRows({
           term={term}
         />
       ))}
-    </>
+    </div>
   );
 }
 

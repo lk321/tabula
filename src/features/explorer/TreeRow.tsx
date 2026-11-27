@@ -5,66 +5,92 @@ import { HighlightedText } from "@/components/HighlightedText";
 import { errorMessage } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 
-const INDENT_PX = 16;
-const BASE_PADDING_PX = 4;
+import { useRowSelected, treeSelection } from "./selectionStore";
+import { guideOffsets, rowPadding } from "./treeLayout";
 
 function indent(level: number) {
-  return { paddingLeft: BASE_PADDING_PX + level * INDENT_PX };
+  return { paddingLeft: rowPadding(level) };
 }
 
 interface TreeRowProps extends Omit<ComponentProps<"button">, "children"> {
+  rowId: string;
   level: number;
   icon: LucideIcon;
   label: string;
   expanded?: boolean;
   dimmed?: boolean;
   trailing?: string;
+  trailingOnHover?: boolean;
+  emphasis?: boolean;
   iconClassName?: string;
   highlight?: string;
   leading?: ReactNode;
-  badge?: string;
 }
 
 export function TreeRow({
+  rowId,
   level,
   icon: Icon,
   label,
   expanded,
   dimmed = false,
   trailing,
+  trailingOnHover = false,
+  emphasis = false,
   iconClassName,
   highlight,
   leading,
-  badge,
   className,
+  onClick,
+  onFocus,
   ...props
 }: TreeRowProps) {
+  const selected = useRowSelected(rowId);
   return (
     <button
       type="button"
       role="treeitem"
-      aria-selected={false}
+      aria-selected={selected}
+      data-selected={selected ? "" : undefined}
       aria-level={level + 1}
       aria-expanded={expanded}
       data-tree-row=""
       data-level={level}
+      title={label}
       style={indent(level)}
       className={cn(
-        "hover:bg-accent focus-visible:bg-accent flex h-6 w-full items-center gap-1 pr-2 text-left text-[13px] outline-none",
+        "group hover:bg-accent/50 focus-visible:bg-accent data-[selected]:bg-accent relative mx-1.5 flex h-7 w-[calc(100%-0.75rem)] items-center gap-1 rounded-md pr-2 text-left text-[13px] outline-none",
+        emphasis ? "text-foreground font-medium" : "text-foreground/80",
         dimmed && "text-muted-foreground",
         className,
       )}
       {...props}
+      onClick={(event) => {
+        treeSelection.select(rowId);
+        onClick?.(event);
+      }}
+      onFocus={(event) => {
+        treeSelection.select(rowId);
+        onFocus?.(event);
+      }}
     >
+      {guideOffsets(level).map((offset) => (
+        <span
+          key={offset}
+          aria-hidden
+          className="bg-border pointer-events-none absolute inset-y-0 w-px"
+          style={{ left: offset }}
+        />
+      ))}
       <ChevronRight
         className={cn(
-          "size-3 shrink-0 transition-transform",
+          "text-muted-foreground size-3 shrink-0 transition-transform",
           expanded === undefined && "invisible",
           expanded && "rotate-90",
         )}
       />
       <span className="relative flex shrink-0">
-        <Icon className={cn("size-3.5", iconClassName)} />
+        <Icon className={cn("text-muted-foreground size-4", iconClassName)} />
         {leading !== undefined && (
           <span className="absolute -right-0.5 -bottom-0.5 flex">{leading}</span>
         )}
@@ -72,13 +98,15 @@ export function TreeRow({
       <span className="truncate">
         {highlight ? <HighlightedText text={label} normalizedTerm={highlight} /> : label}
       </span>
-      {badge !== undefined && (
-        <span className="shrink-0 rounded-sm bg-red-500/15 px-1 text-[10px] leading-4 font-semibold text-red-400">
-          {badge}
-        </span>
-      )}
       {trailing !== undefined && (
-        <span className="text-muted-foreground ml-auto shrink-0 text-xs">{trailing}</span>
+        <span
+          className={cn(
+            "text-muted-foreground ml-auto shrink-0 pl-2 text-[11px]",
+            trailingOnHover && "opacity-0 transition-opacity group-hover:opacity-100",
+          )}
+        >
+          {trailing}
+        </span>
       )}
     </button>
   );
@@ -94,15 +122,18 @@ interface TreeStatusProps {
 export function TreeStatus({ level, loading, error, onRetry }: TreeStatusProps) {
   if (loading) {
     return (
-      <div style={indent(level)} className="flex h-6 items-center pl-5">
-        <Loader2 className="text-muted-foreground size-3 animate-spin" />
+      <div style={indent(level)} className="mx-1.5 flex h-7 items-center pl-5">
+        <Loader2 className="text-muted-foreground size-3.5 animate-spin" />
       </div>
     );
   }
   if (error !== null && error !== undefined) {
     const message = errorMessage(error);
     return (
-      <div style={indent(level)} className="text-destructive flex min-h-6 items-center gap-2 pr-2">
+      <div
+        style={indent(level)}
+        className="text-destructive mx-1.5 flex min-h-7 items-center gap-2 pr-2"
+      >
         <span className="truncate pl-4 text-xs" title={message}>
           {message}
         </span>

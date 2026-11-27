@@ -1,4 +1,4 @@
-import { Code2, Table2, X } from "lucide-react";
+import { Circle, Code2, Table2, X } from "lucide-react";
 
 import { useConnection } from "@/lib/queries";
 import { cn } from "@/lib/utils";
@@ -47,9 +47,10 @@ function TabItem({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       <TabIcon tab={tab} />
       <span className="truncate">{tab.title}</span>
       {tab.kind === "sql" && tab.dirty && (
-        <span aria-label="Unsaved changes" className="text-muted-foreground shrink-0 text-[10px]">
-          ●
-        </span>
+        <Circle
+          aria-label="Unsaved changes"
+          className="text-muted-foreground size-2 shrink-0 fill-current"
+        />
       )}
       <button
         type="button"

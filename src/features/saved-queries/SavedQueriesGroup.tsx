@@ -1,4 +1,3 @@
-import { FileCode2, Folder } from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -8,6 +7,8 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { TREE_ICONS } from "@/features/explorer/objectIcons";
+import { savedGroupRowId, savedQueryRowId } from "@/features/explorer/rowIds";
 import { TreeRow } from "@/features/explorer/TreeRow";
 import { openSavedTab, useTabs } from "@/features/workspace/tabs";
 import { errorMessage } from "@/lib/ipc";
@@ -37,8 +38,9 @@ function SavedQueryRow({ query }: { query: SavedQuery }) {
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <TreeRow
+            rowId={savedQueryRowId(query.id)}
             level={LEVEL + 1}
-            icon={FileCode2}
+            icon={TREE_ICONS.savedQuery}
             label={query.name}
             title={query.name}
             data-openable=""
@@ -109,8 +111,9 @@ export function SavedQueriesGroup({ connectionId }: { connectionId: string }) {
   return (
     <>
       <TreeRow
+        rowId={savedGroupRowId(connectionId)}
         level={LEVEL}
-        icon={Folder}
+        icon={TREE_ICONS.savedGroup}
         label="Saved queries"
         trailing={String(queries.length)}
         expanded={expanded}

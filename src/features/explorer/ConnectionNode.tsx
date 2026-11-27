@@ -1,5 +1,4 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Server } from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -30,6 +29,8 @@ import type { ConnectionConfig } from "@/types/ipc";
 
 import { DatabaseNode } from "./DatabaseNode";
 import { connectionRowProps } from "./connectionRow";
+import { TREE_ICONS } from "./objectIcons";
+import { connectionRowId } from "./rowIds";
 import { StatusDot } from "./StatusDot";
 import { TreeRow, TreeStatus } from "./TreeRow";
 
@@ -52,12 +53,13 @@ export function ConnectionNode({ connection, onEdit }: ConnectionNodeProps) {
   });
 
   return (
-    <>
+    <div className="mt-1.5 first:mt-0">
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <TreeRow
+            rowId={connectionRowId(connection.id)}
             level={0}
-            icon={Server}
+            icon={TREE_ICONS.connection}
             label={connection.name}
             expanded={expanded}
             leading={<StatusDot query={databases} />}
@@ -141,6 +143,6 @@ export function ConnectionNode({ connection, onEdit }: ConnectionNodeProps) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </>
+    </div>
   );
 }

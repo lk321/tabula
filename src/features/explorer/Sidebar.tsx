@@ -1,4 +1,4 @@
-import { ChevronsDownUp, Plus } from "lucide-react";
+import { ChevronsDownUp, Command, Plus } from "lucide-react";
 import { useDeferredValue, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -42,18 +42,17 @@ export function Sidebar({ onNewConnection, onEditConnection, onOpenPalette }: Si
 
   return (
     <div ref={rootRef} className="flex h-full flex-col">
-      <div className="border-border flex h-8 shrink-0 items-center justify-between border-b pr-1 pl-3">
-        <span className="text-[13px] font-semibold">Tabula</span>
-        <div className="flex items-center gap-0.5">
+      <div className="flex h-10 shrink-0 items-center justify-between pr-2 pl-4">
+        <span className="text-sm font-semibold tracking-tight">Tabula</span>
+        <div className="text-muted-foreground flex items-center gap-0.5">
           <Button
             variant="ghost"
-            size="xs"
-            className="text-muted-foreground px-1 text-[11px]"
+            size="icon-xs"
             aria-label="Search all objects"
             title={`Search all objects (${searchLabel})`}
             onClick={onOpenPalette}
           >
-            {searchLabel}
+            <Command />
           </Button>
           <Button
             variant="ghost"
