@@ -16,7 +16,7 @@ pub type MssqlClient = Client<Compat<TcpStream>>;
 const SPID_SQL: &str = "SELECT @@SPID";
 const MAX_POOL_SIZE: u32 = 5;
 const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(20);
-const APPLICATION_NAME: &str = "DataForge";
+const APPLICATION_NAME: &str = "Tabula";
 
 pub fn describe(error: &Error) -> String {
     match error {

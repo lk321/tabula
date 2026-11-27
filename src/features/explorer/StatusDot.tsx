@@ -32,7 +32,7 @@ export function StatusDot({ query }: { query: QueryState }) {
       role="img"
       aria-label={DOT_LABELS[state]}
       title={DOT_LABELS[state]}
-      className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASSES[state])}
+      className={cn("ring-sidebar size-1.5 shrink-0 rounded-full ring-1", DOT_CLASSES[state])}
     />
   );
 }

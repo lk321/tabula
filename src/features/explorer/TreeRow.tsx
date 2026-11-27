@@ -5,7 +5,7 @@ import { HighlightedText } from "@/components/HighlightedText";
 import { errorMessage } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 
-const INDENT_PX = 12;
+const INDENT_PX = 16;
 const BASE_PADDING_PX = 4;
 
 function indent(level: number) {
@@ -63,8 +63,12 @@ export function TreeRow({
           expanded && "rotate-90",
         )}
       />
-      <Icon className={cn("size-3.5 shrink-0", iconClassName)} />
-      {leading}
+      <span className="relative flex shrink-0">
+        <Icon className={cn("size-3.5", iconClassName)} />
+        {leading !== undefined && (
+          <span className="absolute -right-0.5 -bottom-0.5 flex">{leading}</span>
+        )}
+      </span>
       <span className="truncate">
         {highlight ? <HighlightedText text={label} normalizedTerm={highlight} /> : label}
       </span>

@@ -25,7 +25,7 @@ export function Sidebar({ onNewConnection, onEditConnection }: SidebarProps) {
   return (
     <div ref={rootRef} className="flex h-full flex-col">
       <div className="border-border flex h-8 shrink-0 items-center justify-between border-b pr-1 pl-3">
-        <span className="text-[13px] font-semibold">DataForge</span>
+        <span className="text-[13px] font-semibold">Tabula</span>
         <div className="flex items-center gap-0.5">
           <Button
             variant="ghost"
