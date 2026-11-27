@@ -2,6 +2,7 @@ import { Play, Square } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { shortcutLabel } from "@/features/commands/registry";
 
 interface EditorToolbarProps {
   database: string | null;
@@ -29,36 +30,38 @@ export function EditorToolbar({
           size="sm"
           variant="destructive"
           className="h-7 gap-1.5"
-          title="Stop ⌘."
+          title={`Stop ${shortcutLabel("query.stop")}`}
           onClick={onStop}
         >
           <Square className="size-3.5" />
           Stop
-          <span className="text-[10px] opacity-70">⌘.</span>
+          <span className="text-[10px] opacity-70">{shortcutLabel("query.stop")}</span>
         </Button>
       ) : (
         <Button
           size="sm"
           className="h-7 gap-1.5"
-          title="Run statement ⌘↵"
+          title={`Run statement ${shortcutLabel("query.run")}`}
           disabled={checking}
           onClick={onRun}
         >
           <Play className="size-3.5" />
           Run
-          <span className="text-primary-foreground/70 text-[10px]">⌘↵</span>
+          <span className="text-primary-foreground/70 text-[10px]">
+            {shortcutLabel("query.run")}
+          </span>
         </Button>
       )}
       <Button
         size="sm"
         variant="secondary"
         className="h-7 gap-1.5"
-        title="Run all ⌘⇧↵"
+        title={`Run all ${shortcutLabel("query.runAll")}`}
         disabled={running || checking}
         onClick={onRunAll}
       >
         Run all
-        <span className="text-muted-foreground text-[10px]">⌘⇧↵</span>
+        <span className="text-muted-foreground text-[10px]">{shortcutLabel("query.runAll")}</span>
       </Button>
       <span className="text-muted-foreground text-xs">{database ?? "default database"}</span>
       {production && <Badge variant="destructive">PRODUCTION</Badge>}

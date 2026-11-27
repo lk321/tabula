@@ -13,6 +13,8 @@ import type {
   QueryOptions,
   QueryOutcome,
   ResultSet,
+  SavedQuery,
+  SavedQueryInput,
   ServerInfo,
 } from "@/types/ipc";
 
@@ -37,6 +39,9 @@ export const ipc = {
   cancelQuery: (queryId: string) => invoke<null>("cancel_query", { queryId }),
   searchObjects: (connectionId: string, term: string, limit: number) =>
     invoke<DbObject[]>("search_objects", { connectionId, term, limit }),
+  listSavedQueries: () => invoke<SavedQuery[]>("list_saved_queries"),
+  saveSavedQuery: (input: SavedQueryInput) => invoke<SavedQuery>("save_saved_query", { input }),
+  deleteSavedQuery: (id: string) => invoke<null>("delete_saved_query", { id }),
 };
 
 const ERROR_KINDS = new Set<unknown>([
@@ -67,6 +72,7 @@ export function errorMessage(error: unknown): string {
 
 export const queryKeys = {
   connections: ["connections"] as const,
+  savedQueries: ["savedQueries"] as const,
   connection: (connectionId: string) => ["connection", connectionId] as const,
   databases: (connectionId: string) => ["connection", connectionId, "databases"] as const,
   tables: (connectionId: string, database: string) =>

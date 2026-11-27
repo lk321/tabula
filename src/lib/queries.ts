@@ -6,6 +6,10 @@ export function useConnectionsQuery() {
   return useQuery({ queryKey: queryKeys.connections, queryFn: ipc.listConnections });
 }
 
+export function useSavedQueriesQuery() {
+  return useQuery({ queryKey: queryKeys.savedQueries, queryFn: ipc.listSavedQueries });
+}
+
 export function useConnection(connectionId: string) {
   return useQuery({
     queryKey: queryKeys.connections,

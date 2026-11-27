@@ -1,9 +1,12 @@
-import { useState } from "react";
+import { useReducer, useState } from "react";
 
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { CommandHost } from "@/features/commands/CommandHost";
+import { useSidebarPanel } from "@/features/commands/useSidebarPanel";
 import { ConnectionDialog } from "@/features/connections/ConnectionDialog";
 import { Sidebar } from "@/features/explorer/Sidebar";
 import { CommandPalette } from "@/features/search/CommandPalette";
+import { initialPaletteState, paletteReducer } from "@/features/search/paletteState";
 import { TabsProvider } from "@/features/workspace/TabsProvider";
 import { Workspace } from "@/features/workspace/Workspace";
 import type { ConnectionConfig } from "@/types/ipc";
@@ -15,18 +18,32 @@ interface DialogState {
 
 export default function App() {
   const [dialog, setDialog] = useState<DialogState>({ open: false, connection: null });
+  const [palette, dispatchPalette] = useReducer(paletteReducer, initialPaletteState);
+  const sidebarRef = useSidebarPanel();
+
+  function openConnectionDialog(connection: ConnectionConfig | null) {
+    setDialog({ open: true, connection });
+  }
 
   return (
     <TabsProvider>
       <div className="bg-background text-foreground h-full w-full">
         <ResizablePanelGroup orientation="horizontal">
-          <ResizablePanel defaultSize="22%" minSize="15%" className="bg-sidebar">
+          <ResizablePanel
+            panelRef={sidebarRef}
+            defaultSize="22%"
+            minSize="15%"
+            collapsible
+            collapsedSize={0}
+            className="bg-sidebar"
+          >
             <Sidebar
               onNewConnection={() => {
-                setDialog({ open: true, connection: null });
+                openConnectionDialog(null);
               }}
-              onEditConnection={(connection) => {
-                setDialog({ open: true, connection });
+              onEditConnection={openConnectionDialog}
+              onOpenPalette={() => {
+                dispatchPalette({ type: "open", mode: "search" });
               }}
             />
           </ResizablePanel>
@@ -44,7 +61,13 @@ export default function App() {
           setDialog((current) => ({ ...current, open }));
         }}
       />
-      <CommandPalette />
+      <CommandPalette state={palette} dispatch={dispatchPalette} />
+      <CommandHost
+        openPalette={(mode) => {
+          dispatchPalette({ type: "open", mode });
+        }}
+        openConnectionDialog={openConnectionDialog}
+      />
     </TabsProvider>
   );
 }

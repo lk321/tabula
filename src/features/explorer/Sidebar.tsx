@@ -1,7 +1,9 @@
 import { ChevronsDownUp, Plus } from "lucide-react";
-import { useDeferredValue, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { shortcutLabel } from "@/features/commands/registry";
+import { registerUiAction } from "@/features/commands/uiActions";
 import { FilteredExplorer } from "@/features/explorer/FilteredExplorer";
 import { FilterInput } from "@/features/explorer/FilterInput";
 import { ObjectExplorer } from "@/features/explorer/ObjectExplorer";
@@ -12,15 +14,31 @@ import type { ConnectionConfig } from "@/types/ipc";
 interface SidebarProps {
   onNewConnection: () => void;
   onEditConnection: (connection: ConnectionConfig) => void;
+  onOpenPalette: () => void;
 }
 
-export function Sidebar({ onNewConnection, onEditConnection }: SidebarProps) {
+export function Sidebar({ onNewConnection, onEditConnection, onOpenPalette }: SidebarProps) {
   const [term, setTerm] = useState("");
   const [treeKey, setTreeKey] = useState(0);
   const deferredTerm = useDeferredValue(term);
   const normalizedTerm = normalizeTerm(deferredTerm);
   const inputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const searchLabel = shortcutLabel("view.search");
+
+  useEffect(() => {
+    const unregisterCollapse = registerUiAction("collapseAll", () => {
+      setTreeKey((value) => value + 1);
+    });
+    const unregisterFocus = registerUiAction("focusFilter", () => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    });
+    return () => {
+      unregisterCollapse();
+      unregisterFocus();
+    };
+  }, []);
 
   return (
     <div ref={rootRef} className="flex h-full flex-col">
@@ -32,9 +50,10 @@ export function Sidebar({ onNewConnection, onEditConnection }: SidebarProps) {
             size="xs"
             className="text-muted-foreground px-1 text-[11px]"
             aria-label="Search all objects"
-            title="Search all objects (⌘P)"
+            title={`Search all objects (${searchLabel})`}
+            onClick={onOpenPalette}
           >
-            ⌘P
+            {searchLabel}
           </Button>
           <Button
             variant="ghost"

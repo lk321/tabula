@@ -1,11 +1,17 @@
-import { MSSQL, MySQL, sql } from "@codemirror/lang-sql";
+import { MSSQL, MySQL, StandardSQL } from "@codemirror/lang-sql";
+import { useQueryClient } from "@tanstack/react-query";
 import CodeMirror, { EditorView, Prec, keymap } from "@uiw/react-codemirror";
 import { useMemo, useRef, useState } from "react";
 
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import type { SqlEditorTabState } from "@/features/workspace/tabs";
+import { useEditorHandle } from "@/features/commands/useEditorHandle";
+import { useSavedQueryActions } from "@/features/saved-queries/useSavedQueryActions";
+import { isDirty, useTabs, type SqlEditorTabState } from "@/features/workspace/tabs";
+import { ipc, queryKeys } from "@/lib/ipc";
 import { useConnection } from "@/lib/queries";
+import type { ObjectRef } from "@/types/ipc";
 
+import { sqlLanguage } from "./completion/sqlLanguage";
 import { EditorToolbar } from "./EditorToolbar";
 import { GuardDialog } from "./GuardDialog";
 import { ResultsPanel } from "./ResultsPanel";
@@ -21,15 +27,32 @@ function sqlToRun(view: EditorView): string {
 
 export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
   const connection = useConnection(tab.connectionId);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(tab.initialSql);
+  const { dispatch } = useTabs();
   const viewRef = useRef<EditorView | null>(null);
   const { state, request, confirm, dismiss, stop } = useRunQuery(tab);
   const engine = connection.data?.engine;
   const production = connection.data?.production ?? false;
+  const queryClient = useQueryClient();
+  const connectionId = tab.connectionId;
+  const database = tab.database ?? connection.data?.database ?? null;
 
   const extensions = useMemo(
     () => [
-      sql({ dialect: engine === "mssql" ? MSSQL : engine === "mysql" ? MySQL : undefined }),
+      sqlLanguage({
+        dialect: engine === "mssql" ? MSSQL : engine === "mysql" ? MySQL : StandardSQL,
+        database,
+        loadTables: (name: string) =>
+          queryClient.query({
+            queryKey: queryKeys.tables(connectionId, name),
+            queryFn: () => ipc.getTables(connectionId, name),
+          }),
+        loadColumns: (object: ObjectRef) =>
+          queryClient.query({
+            queryKey: queryKeys.columns(connectionId, object),
+            queryFn: () => ipc.getColumns(connectionId, object),
+          }),
+      }),
       statementHighlight,
       Prec.highest(
         keymap.of([
@@ -57,7 +80,7 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
         ]),
       ),
     ],
-    [engine, request, stop],
+    [engine, database, connectionId, queryClient, request, stop],
   );
 
   function onRunClick() {
@@ -67,6 +90,27 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
   function onRunAllClick() {
     if (viewRef.current) void request(viewRef.current.state.doc.toString());
   }
+
+  function getText() {
+    return viewRef.current?.state.doc.toString() ?? text;
+  }
+
+  function onTextChange(value: string) {
+    setText(value);
+    const dirty = isDirty(value, tab.savedQueryId === null ? null : tab.initialSql);
+    if (dirty !== tab.dirty) dispatch({ type: "setDirty", tabId: tab.id, dirty });
+  }
+
+  const { actions, dialogs } = useSavedQueryActions(tab, getText);
+
+  useEditorHandle(tab.id, {
+    run: onRunClick,
+    runAll: onRunAllClick,
+    stop,
+    isRunning: () => state.status === "running",
+    getText,
+    ...actions,
+  });
 
   return (
     <ResizablePanelGroup orientation="vertical" className="h-full">
@@ -84,7 +128,7 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
           <div className="min-h-0 flex-1">
             <CodeMirror
               value={text}
-              onChange={setText}
+              onChange={onTextChange}
               onCreateEditor={(view) => {
                 viewRef.current = view;
               }}
@@ -101,6 +145,7 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
       <ResizablePanel defaultSize={55} minSize={15}>
         <ResultsPanel state={state} />
       </ResizablePanel>
+      {dialogs}
       <GuardDialog
         warnings={state.status === "confirming" ? state.warnings : null}
         production={production}

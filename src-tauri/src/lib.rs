@@ -2,12 +2,13 @@ pub mod commands;
 pub mod db;
 pub mod error;
 pub mod guard;
+pub mod saved_queries;
 pub mod state;
 pub mod storage;
 
 use tauri::Manager;
 
-use commands::{connections, explorer, query};
+use commands::{connections, explorer, query, saved};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -18,7 +19,8 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             let service = app.config().identifier.clone();
             app.manage(state::AppState::new(
-                storage::ConnectionStore::new(dir),
+                storage::ConnectionStore::new(dir.clone()),
+                saved_queries::SavedQueryStore::new(dir),
                 service,
             ));
             Ok(())
@@ -37,6 +39,9 @@ pub fn run() {
             query::fetch_rows,
             query::check_query,
             query::cancel_query,
+            saved::list_saved_queries,
+            saved::save_saved_query,
+            saved::delete_saved_query,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

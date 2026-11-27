@@ -7,12 +7,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::db::driver::{SharedDriver, create_driver};
 use crate::error::{AppError, AppResult};
+use crate::saved_queries::SavedQueryStore;
 use crate::storage::{self, ConnectionStore};
 
 type RunningMap = HashMap<String, (u64, CancellationToken)>;
 
 pub struct AppState {
     pub store: Mutex<ConnectionStore>,
+    pub saved: Mutex<SavedQueryStore>,
     pub drivers: Mutex<HashMap<String, SharedDriver>>,
     pub running: StdMutex<RunningMap>,
     next_ticket: AtomicU64,
@@ -20,9 +22,10 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(store: ConnectionStore, keyring_service: String) -> Self {
+    pub fn new(store: ConnectionStore, saved: SavedQueryStore, keyring_service: String) -> Self {
         Self {
             store: Mutex::new(store),
+            saved: Mutex::new(saved),
             drivers: Mutex::new(HashMap::new()),
             running: StdMutex::new(HashMap::new()),
             next_ticket: AtomicU64::new(0),
@@ -111,7 +114,8 @@ mod tests {
     fn state() -> (AppState, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let store = ConnectionStore::new(dir.path().to_path_buf());
-        (AppState::new(store, "test".to_owned()), dir)
+        let saved = SavedQueryStore::new(dir.path().to_path_buf());
+        (AppState::new(store, saved, "test".to_owned()), dir)
     }
 
     #[test]

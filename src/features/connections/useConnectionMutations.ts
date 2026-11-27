@@ -47,6 +47,7 @@ export function useDeleteConnection() {
     mutationFn: (id: string) => ipc.deleteConnection(id),
     onSuccess: async (_, id) => {
       closeConnection(id);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.savedQueries });
       await queryClient.invalidateQueries({ queryKey: queryKeys.connections });
     },
     onError: (error) => {

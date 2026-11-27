@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { Code2, Table2, X } from "lucide-react";
 
 import { useConnection } from "@/lib/queries";
@@ -33,7 +32,7 @@ function TabItem({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       onAuxClick={(event) => {
         if (event.button === 1) {
           event.preventDefault();
-          dispatch({ type: "close", id: tab.id });
+          dispatch({ type: "requestClose", id: tab.id });
         }
       }}
       className={cn(
@@ -47,12 +46,17 @@ function TabItem({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
     >
       <TabIcon tab={tab} />
       <span className="truncate">{tab.title}</span>
+      {tab.kind === "sql" && tab.dirty && (
+        <span aria-label="Unsaved changes" className="text-muted-foreground shrink-0 text-[10px]">
+          ●
+        </span>
+      )}
       <button
         type="button"
         aria-label={`Close ${tab.title}`}
         onClick={(event) => {
           event.stopPropagation();
-          dispatch({ type: "close", id: tab.id });
+          dispatch({ type: "requestClose", id: tab.id });
         }}
         className="hover:bg-accent rounded-sm p-0.5 opacity-60 hover:opacity-100"
       >
@@ -63,22 +67,8 @@ function TabItem({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
 }
 
 export function TabBar() {
-  const { state, dispatch } = useTabs();
+  const { state } = useTabs();
   const { tabs, activeId } = state;
-
-  useEffect(() => {
-    if (activeId === null) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "w" && activeId) {
-        event.preventDefault();
-        dispatch({ type: "close", id: activeId });
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [activeId, dispatch]);
 
   return (
     <div

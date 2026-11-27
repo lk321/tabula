@@ -1,78 +1,117 @@
-import { Code, Database, Eye, Loader2, Server, SquareFunction, Table2 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import type { Dispatch } from "react";
 
-import { HighlightedText } from "@/components/HighlightedText";
-import {
-  Command,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  CommandSeparator,
-} from "@/components/ui/command";
+import { Command as CommandRoot, CommandInput, CommandList } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { commandsFor, staticCommands, type Command } from "@/features/commands/registry";
+import { getCommandContext, runCommand } from "@/features/commands/runtime";
+import { openDataTab, openSavedTab, openSqlTab, useTabs } from "@/features/workspace/tabs";
 import { normalizeTerm } from "@/lib/match";
-import { openDataTab, openSqlTab, useTabs } from "@/features/workspace/tabs";
-import type { DbObject, ObjectKind } from "@/types/ipc";
+import { useSavedQueriesQuery } from "@/lib/queries";
+import type { DbObject, SavedQuery } from "@/types/ipc";
 
+import { PaletteCommands } from "./PaletteCommands";
+import { PaletteConnections } from "./PaletteConnections";
+import { PaletteObjects, ROW_CLASS } from "./PaletteObjects";
+import { PaletteSavedQueries } from "./PaletteSavedQueries";
 import {
-  connectionItemId,
-  databaseItemId,
-  objectItemId,
-  objectSecondary,
-  rankConnections,
-  rankDatabases,
-} from "./rank";
-import { MIN_REMOTE_CHARS, usePaletteData } from "./usePaletteData";
+  commandQuery,
+  type PaletteAction,
+  type PaletteMode,
+  type PaletteState,
+} from "./paletteState";
+import { rankCommands, rankConnections, rankDatabases, rankSavedQueries } from "./rank";
 import { useDebouncedValue } from "./useDebouncedValue";
-import { usePaletteState } from "./usePaletteState";
+import { MIN_REMOTE_CHARS, usePaletteData } from "./usePaletteData";
 
-const KIND_ICONS: Record<ObjectKind, LucideIcon> = {
-  table: Table2,
-  view: Eye,
-  function: SquareFunction,
-  procedure: Code,
+const PLACEHOLDERS: Record<PaletteMode, string> = {
+  search: "Search connections, tables, views, routines, commands...",
+  commands: "Run a command...",
+  pickConnection: "Pick a connection or database for the new query...",
 };
 
-const ROW_CLASS = "flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground";
+interface CommandPaletteProps {
+  state: PaletteState;
+  dispatch: Dispatch<PaletteAction>;
+}
 
-export function CommandPalette() {
-  const { open, term, dispatch } = usePaletteState();
+function visibleCommands(mode: PaletteMode, term: string): Command[] {
+  if (mode === "pickConnection") return [];
+  const ctx = getCommandContext();
+  if (!ctx) return [];
+  const query = mode === "commands" ? commandQuery(term) : term;
+  const pool = mode === "search" && normalizeTerm(query) === "" ? staticCommands : commandsFor(ctx);
+  return rankCommands(
+    pool.filter((command) => command.enabled(ctx)),
+    query,
+  );
+}
+
+export function CommandPalette({ state, dispatch }: CommandPaletteProps) {
+  const { open, mode, term } = state;
   const { dispatch: dispatchTab } = useTabs();
+  const savedQueries = useSavedQueriesQuery().data;
   const debouncedTerm = useDebouncedValue(term, 250);
   const { connections, databaseEntries, groups, remoteEnabled } = usePaletteData(
-    open,
+    open && mode === "search",
     debouncedTerm,
   );
 
-  const normalized = normalizeTerm(term);
-  const rankedConnections = rankConnections(connections, term);
-  const rankedDatabases = rankDatabases(databaseEntries, term);
-  const showHint = normalized.length < MIN_REMOTE_CHARS;
-  const visibleGroups = remoteEnabled ? groups : [];
+  const objectTerm = mode === "commands" ? "" : term;
+  const normalized = normalizeTerm(mode === "commands" ? commandQuery(term) : term);
+  const showObjects = mode !== "commands";
+  const rankedConnections = showObjects ? rankConnections(connections, objectTerm) : [];
+  const rankedDatabases = !showObjects
+    ? []
+    : mode === "pickConnection" && normalized === ""
+      ? databaseEntries
+      : rankDatabases(databaseEntries, objectTerm);
+  const rankedSaved = mode === "search" ? rankSavedQueries(savedQueries ?? [], term) : [];
+  const connectionNames = new Map(
+    connections.map((connection) => [connection.id, connection.name]),
+  );
+  const commands = visibleCommands(mode, term);
+  const visibleGroups = mode === "search" && remoteEnabled ? groups : [];
+  const showHint = mode === "search" && normalized.length < MIN_REMOTE_CHARS;
   const hasResults =
     rankedConnections.length > 0 ||
     rankedDatabases.length > 0 ||
+    rankedSaved.length > 0 ||
+    commands.length > 0 ||
     visibleGroups.some((group) => group.objects.length > 0 || group.loading || group.error);
 
-  function pick(action: ReturnType<typeof openSqlTab>) {
-    dispatchTab(action);
+  function close() {
     dispatch({ type: "close" });
+  }
+
+  function openSql(connectionId: string, database: string | null) {
+    dispatchTab(openSqlTab(connectionId, database));
+    close();
   }
 
   function pickObject(connectionId: string, object: DbObject) {
     if (object.kind === "table" || object.kind === "view") {
-      pick(openDataTab(connectionId, object));
+      dispatchTab(openDataTab(connectionId, object));
+      close();
     } else {
-      pick(openSqlTab(connectionId, object.database));
+      openSql(connectionId, object.database);
     }
+  }
+
+  function openSaved(query: SavedQuery) {
+    dispatchTab(openSavedTab(query));
+    close();
+  }
+
+  function runPaletteCommand(command: Command) {
+    close();
+    runCommand(command.id);
   }
 
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) dispatch({ type: "close" });
+        if (!next) close();
       }}
     >
       <DialogContent
@@ -81,101 +120,45 @@ export function CommandPalette() {
       >
         <DialogTitle className="sr-only">Search</DialogTitle>
         <DialogDescription className="sr-only">
-          Search connections, databases, tables, views and routines
+          Search connections, databases, tables, views, routines and commands
         </DialogDescription>
-        <Command shouldFilter={false} className="[&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-1.5">
+        <CommandRoot shouldFilter={false} className="[&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-1.5">
           <CommandInput
             value={term}
             onValueChange={(value) => {
               dispatch({ type: "term", term: value });
             }}
-            placeholder="Search connections, tables, views, routines..."
+            placeholder={PLACEHOLDERS[mode]}
           />
           <CommandList className="max-h-96">
-            {rankedConnections.length > 0 && (
-              <CommandGroup heading="Connections">
-                {rankedConnections.map((connection) => (
-                  <CommandItem
-                    key={connectionItemId(connection.id)}
-                    value={connectionItemId(connection.id)}
-                    onSelect={() => {
-                      pick(openSqlTab(connection.id, connection.database));
-                    }}
-                  >
-                    <Server className="text-muted-foreground size-3.5 shrink-0" />
-                    <span className="truncate text-xs">
-                      <HighlightedText text={connection.name} normalizedTerm={normalized} />
-                    </span>
-                    <span className="text-muted-foreground ml-auto truncate text-[11px]">
-                      <HighlightedText text={connection.host} normalizedTerm={normalized} />
-                    </span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-            {rankedDatabases.length > 0 && (
-              <>
-                <CommandSeparator />
-                <CommandGroup heading="Databases">
-                  {rankedDatabases.map((entry) => (
-                    <CommandItem
-                      key={databaseItemId(entry)}
-                      value={databaseItemId(entry)}
-                      onSelect={() => {
-                        pick(openSqlTab(entry.connectionId, entry.name));
-                      }}
-                    >
-                      <Database className="text-muted-foreground size-3.5 shrink-0" />
-                      <span className="truncate text-xs">
-                        <HighlightedText text={entry.name} normalizedTerm={normalized} />
-                      </span>
-                      <span className="text-muted-foreground ml-auto truncate text-[11px]">
-                        {entry.connectionName}
-                      </span>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              </>
-            )}
-            {visibleGroups.map((group) => (
-              <div key={group.connection.id}>
-                <CommandSeparator />
-                <CommandGroup heading={group.connection.name}>
-                  {group.loading && (
-                    <div role="status" className={ROW_CLASS}>
-                      <Loader2 className="size-3.5 animate-spin" />
-                      Searching...
-                    </div>
-                  )}
-                  {group.error && (
-                    <div role="alert" className="text-destructive px-2 py-1.5 text-xs">
-                      {group.error}
-                    </div>
-                  )}
-                  {group.objects.map((object) => {
-                    const Icon = KIND_ICONS[object.kind];
-                    const id = objectItemId(group.connection.id, object);
-                    return (
-                      <CommandItem
-                        key={id}
-                        value={id}
-                        onSelect={() => {
-                          pickObject(group.connection.id, object);
-                        }}
-                      >
-                        <Icon className="text-muted-foreground size-3.5 shrink-0" />
-                        <span className="truncate text-xs">
-                          <HighlightedText text={object.name} normalizedTerm={normalized} />
-                        </span>
-                        <span className="text-muted-foreground ml-auto truncate text-[11px]">
-                          {objectSecondary(object, group.connection.name)}
-                        </span>
-                      </CommandItem>
-                    );
-                  })}
-                </CommandGroup>
-              </div>
-            ))}
+            <PaletteConnections
+              connections={rankedConnections}
+              databases={rankedDatabases}
+              normalizedTerm={normalized}
+              onOpenSql={openSql}
+            />
+            <PaletteObjects
+              groups={visibleGroups}
+              normalizedTerm={normalized}
+              onPickObject={pickObject}
+            />
+            <PaletteSavedQueries
+              queries={rankedSaved}
+              connectionNames={connectionNames}
+              normalizedTerm={normalized}
+              onOpen={openSaved}
+            />
+            <PaletteCommands
+              commands={commands}
+              normalizedTerm={normalized}
+              separated={
+                rankedConnections.length > 0 ||
+                rankedDatabases.length > 0 ||
+                rankedSaved.length > 0 ||
+                visibleGroups.length > 0
+              }
+              onRun={runPaletteCommand}
+            />
             {showHint && (
               <div className={ROW_CLASS}>
                 Type at least 2 characters to search tables, views and routines
@@ -186,7 +169,7 @@ export function CommandPalette() {
           <div className="text-muted-foreground border-t px-3 py-1.5 text-[11px]">
             ↑↓ navigate · ↵ open · esc close
           </div>
-        </Command>
+        </CommandRoot>
       </DialogContent>
     </Dialog>
   );

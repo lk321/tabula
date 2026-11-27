@@ -117,3 +117,20 @@ export interface AppError {
   kind: AppErrorKind;
   message: string;
 }
+
+export interface SavedQuery {
+  id: string;
+  connectionId: string;
+  database: string | null;
+  name: string;
+  sql: string;
+  updatedAt: string;
+}
+
+export interface SavedQueryInput {
+  id: string;
+  connectionId: string;
+  database: string | null;
+  name: string;
+  sql: string;
+}

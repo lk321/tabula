@@ -23,6 +23,7 @@ import {
   useDeleteConnection,
   useDisconnectConnection,
 } from "@/features/connections/useConnectionMutations";
+import { SavedQueriesGroup } from "@/features/saved-queries/SavedQueriesGroup";
 import { openSqlTab, useTabs } from "@/features/workspace/tabs";
 import { ipc, queryKeys } from "@/lib/ipc";
 import type { ConnectionConfig } from "@/types/ipc";
@@ -114,6 +115,7 @@ export function ConnectionNode({ connection, onEdit }: ConnectionNodeProps) {
             error={databases.error}
             onRetry={() => void databases.refetch()}
           />
+          <SavedQueriesGroup connectionId={connection.id} />
           {databases.data?.map((database) => (
             <DatabaseNode key={database.name} connectionId={connection.id} database={database} />
           ))}

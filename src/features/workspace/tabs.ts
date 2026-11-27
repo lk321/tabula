@@ -1,6 +1,6 @@
 import { createContext, use, type Dispatch } from "react";
 
-import type { ObjectRef } from "@/types/ipc";
+import type { ObjectRef, SavedQuery } from "@/types/ipc";
 
 export interface SqlEditorTabState {
   id: string;
@@ -8,6 +8,9 @@ export interface SqlEditorTabState {
   title: string;
   connectionId: string;
   database: string | null;
+  savedQueryId: string | null;
+  initialSql: string;
+  dirty: boolean;
 }
 
 export interface DataViewTabState {
@@ -24,16 +27,52 @@ export interface TabsState {
   tabs: WorkspaceTab[];
   activeId: string | null;
   querySeq: number;
+  pendingCloseId: string | null;
 }
 
 export type TabsAction =
   | { type: "openSql"; id: string; connectionId: string; database: string | null }
   | { type: "openData"; id: string; connectionId: string; object: ObjectRef }
+  | { type: "openSaved"; id: string; saved: SavedQuery }
+  | { type: "bindSaved"; tabId: string; saved: SavedQuery; dirty: boolean }
+  | { type: "renameSaved"; savedQueryId: string; name: string }
+  | { type: "detachSaved"; savedQueryId: string; dirtyByTab: Record<string, boolean> }
+  | { type: "setDirty"; tabId: string; dirty: boolean }
+  | { type: "requestClose"; id: string }
+  | { type: "cancelClose" }
   | { type: "close"; id: string }
   | { type: "activate"; id: string }
-  | { type: "closeConnection"; connectionId: string };
+  | { type: "closeConnection"; connectionId: string }
+  | { type: "next" }
+  | { type: "prev" }
+  | { type: "activateIndex"; index: number };
 
-export const initialTabsState: TabsState = { tabs: [], activeId: null, querySeq: 0 };
+export const LAST_TAB_INDEX = 8;
+
+export const initialTabsState: TabsState = {
+  tabs: [],
+  activeId: null,
+  querySeq: 0,
+  pendingCloseId: null,
+};
+
+export function isDirty(text: string, savedSql: string | null): boolean {
+  return savedSql === null ? text.trim() !== "" : text !== savedSql;
+}
+
+export function closeDecision(tab: WorkspaceTab | undefined): "close" | "confirm" {
+  return tab?.kind === "sql" && tab.dirty ? "confirm" : "close";
+}
+
+function mapSqlTabs(
+  state: TabsState,
+  update: (tab: SqlEditorTabState) => SqlEditorTabState,
+): TabsState {
+  return {
+    ...state,
+    tabs: state.tabs.map((tab) => (tab.kind === "sql" ? update(tab) : tab)),
+  };
+}
 
 export function objectLabel(object: ObjectRef): string {
   return object.schema ? `${object.schema}.${object.name}` : object.name;
@@ -50,7 +89,18 @@ function withoutTabs(state: TabsState, keep: (tab: WorkspaceTab) => boolean): Ta
     ...state,
     tabs,
     activeId: activeStillOpen ? state.activeId : (tabs.at(-1)?.id ?? null),
+    pendingCloseId: tabs.some((tab) => tab.id === state.pendingCloseId)
+      ? state.pendingCloseId
+      : null,
   };
+}
+
+function stepActive(state: TabsState, step: 1 | -1): TabsState {
+  const count = state.tabs.length;
+  if (count === 0) return state;
+  const current = state.tabs.findIndex((tab) => tab.id === state.activeId);
+  const target = current === -1 ? (step === 1 ? 0 : count - 1) : (current + step + count) % count;
+  return { ...state, activeId: state.tabs[target].id };
 }
 
 export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
@@ -63,9 +113,75 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         title: `Query ${String(querySeq)}`,
         connectionId: action.connectionId,
         database: action.database,
+        savedQueryId: null,
+        initialSql: "",
+        dirty: false,
       };
-      return { tabs: [...state.tabs, tab], activeId: tab.id, querySeq };
+      return { ...state, tabs: [...state.tabs, tab], activeId: tab.id, querySeq };
     }
+    case "openSaved": {
+      const existing = state.tabs.find(
+        (tab) => tab.kind === "sql" && tab.savedQueryId === action.saved.id,
+      );
+      if (existing) return { ...state, activeId: existing.id };
+      const tab: SqlEditorTabState = {
+        id: action.id,
+        kind: "sql",
+        title: action.saved.name,
+        connectionId: action.saved.connectionId,
+        database: action.saved.database,
+        savedQueryId: action.saved.id,
+        initialSql: action.saved.sql,
+        dirty: false,
+      };
+      return { ...state, tabs: [...state.tabs, tab], activeId: tab.id };
+    }
+    case "bindSaved":
+      return mapSqlTabs(state, (tab) =>
+        tab.id === action.tabId
+          ? {
+              ...tab,
+              savedQueryId: action.saved.id,
+              title: action.saved.name,
+              initialSql: action.saved.sql,
+              dirty: action.dirty,
+            }
+          : tab,
+      );
+    case "renameSaved":
+      return mapSqlTabs(state, (tab) =>
+        tab.savedQueryId === action.savedQueryId ? { ...tab, title: action.name } : tab,
+      );
+    case "detachSaved": {
+      let querySeq = state.querySeq;
+      const next = mapSqlTabs(state, (tab) => {
+        if (tab.savedQueryId !== action.savedQueryId) return tab;
+        querySeq += 1;
+        return {
+          ...tab,
+          savedQueryId: null,
+          title: `Query ${String(querySeq)}`,
+          dirty: action.dirtyByTab[tab.id] ?? tab.initialSql.trim() !== "",
+        };
+      });
+      return { ...next, querySeq };
+    }
+    case "setDirty": {
+      const target = state.tabs.find((tab) => tab.id === action.tabId);
+      if (target?.kind !== "sql" || target.dirty === action.dirty) return state;
+      return mapSqlTabs(state, (tab) =>
+        tab.id === action.tabId ? { ...tab, dirty: action.dirty } : tab,
+      );
+    }
+    case "requestClose": {
+      const target = state.tabs.find((tab) => tab.id === action.id);
+      if (!target) return state;
+      if (closeDecision(target) === "close")
+        return withoutTabs(state, (tab) => tab.id !== action.id);
+      return { ...state, activeId: target.id, pendingCloseId: target.id };
+    }
+    case "cancelClose":
+      return state.pendingCloseId === null ? state : { ...state, pendingCloseId: null };
     case "openData": {
       const existing = state.tabs.find(
         (tab) =>
@@ -89,6 +205,16 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
       return withoutTabs(state, (tab) => tab.connectionId !== action.connectionId);
     case "activate":
       return { ...state, activeId: action.id };
+    case "next":
+      return stepActive(state, 1);
+    case "prev":
+      return stepActive(state, -1);
+    case "activateIndex": {
+      if (state.tabs.length === 0 || action.index < 0) return state;
+      const last = state.tabs.length - 1;
+      const index = action.index === LAST_TAB_INDEX ? last : Math.min(action.index, last);
+      return { ...state, activeId: state.tabs[index].id };
+    }
   }
 }
 
@@ -107,6 +233,10 @@ export function useTabs(): TabsContextValue {
 
 export function openSqlTab(connectionId: string, database: string | null): TabsAction {
   return { type: "openSql", id: crypto.randomUUID(), connectionId, database };
+}
+
+export function openSavedTab(saved: SavedQuery): TabsAction {
+  return { type: "openSaved", id: crypto.randomUUID(), saved };
 }
 
 export function openDataTab(connectionId: string, object: ObjectRef): TabsAction {

@@ -1,11 +1,17 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::db::types::ConnectionConfig;
 use crate::error::{AppError, AppResult};
 
 const FILE_NAME: &str = "connections.json";
-const TMP_NAME: &str = "connections.json.tmp";
+
+pub fn write_atomic(dir: &Path, file: &str, text: &str) -> AppResult<()> {
+    fs::create_dir_all(dir).map_err(AppError::storage)?;
+    let tmp = dir.join(format!("{file}.tmp"));
+    fs::write(&tmp, text).map_err(AppError::storage)?;
+    fs::rename(&tmp, dir.join(file)).map_err(AppError::storage)
+}
 
 pub struct ConnectionStore {
     dir: PathBuf,
@@ -49,11 +55,8 @@ impl ConnectionStore {
     }
 
     fn save(&self, all: &[ConnectionConfig]) -> AppResult<()> {
-        fs::create_dir_all(&self.dir).map_err(AppError::storage)?;
         let text = serde_json::to_string_pretty(all).map_err(AppError::storage)?;
-        let tmp = self.dir.join(TMP_NAME);
-        fs::write(&tmp, text).map_err(AppError::storage)?;
-        fs::rename(&tmp, self.dir.join(FILE_NAME)).map_err(AppError::storage)
+        write_atomic(&self.dir, FILE_NAME, &text)
     }
 }
 
@@ -157,7 +160,7 @@ mod tests {
     fn atomic_save_leaves_no_tmp() {
         let (dir, store) = store();
         store.upsert(config("a", "one", None)).unwrap();
-        assert!(!dir.path().join(TMP_NAME).exists());
+        assert!(!dir.path().join("connections.json.tmp").exists());
         assert!(dir.path().join(FILE_NAME).exists());
     }
 }

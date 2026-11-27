@@ -1,29 +1,10 @@
 import { DataViewTab } from "@/features/data-view/DataViewTab";
 import { SqlEditorTab } from "@/features/sql-editor/SqlEditorTab";
 
+import { DiscardChangesDialog } from "./DiscardChangesDialog";
+import { EmptyState } from "./EmptyState";
 import { TabBar } from "./TabBar";
 import { useTabs } from "./tabs";
-
-const SHORTCUTS = [
-  { keys: "⌘/Ctrl + Enter", action: "Run query" },
-  { keys: "⌘/Ctrl + W", action: "Close tab" },
-];
-
-function EmptyState() {
-  return (
-    <div className="text-muted-foreground flex h-full flex-col items-center justify-center gap-4 text-[13px]">
-      <p>Connect to a database and press New query</p>
-      <dl className="grid grid-cols-[auto_auto] gap-x-4 gap-y-1">
-        {SHORTCUTS.map((shortcut) => (
-          <div key={shortcut.keys} className="contents">
-            <dt className="text-foreground font-mono text-xs">{shortcut.keys}</dt>
-            <dd>{shortcut.action}</dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  );
-}
 
 export function Workspace() {
   const { state } = useTabs();
@@ -39,6 +20,7 @@ export function Workspace() {
           </div>
         ))}
       </div>
+      <DiscardChangesDialog />
     </div>
   );
 }
