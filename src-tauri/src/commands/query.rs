@@ -6,6 +6,7 @@ use crate::db::driver::DatabaseDriver;
 use crate::db::types::{GuardWarning, ObjectRef, Page, QueryOptions, QueryOutcome, ResultSet};
 use crate::error::{AppError, AppResult};
 use crate::guard;
+use crate::history::{HistoryEntry, HistoryStatus, HistoryStore};
 use crate::state::AppState;
 
 const MAX_ROWS_CAP: usize = 100_000;
@@ -40,6 +41,61 @@ pub async fn execute_guarded(
     driver.execute_query(sql, options).await
 }
 
+pub fn rows_total(results: &[ResultSet]) -> u64 {
+    results
+        .iter()
+        .map(|set| set.rows_affected.unwrap_or(set.rows.len() as u64))
+        .sum()
+}
+
+pub struct RunRequest<'a> {
+    pub connection_id: &'a str,
+    pub sql: &'a str,
+    pub options: &'a QueryOptions,
+    pub production: bool,
+}
+
+fn history_entry(
+    request: &RunRequest<'_>,
+    executed_at: String,
+    elapsed_ms: u64,
+    result: &AppResult<Vec<ResultSet>>,
+) -> Option<HistoryEntry> {
+    let (status, rows, error) = match result {
+        Ok(results) => (HistoryStatus::Ok, rows_total(results), None),
+        Err(AppError::Guard(_)) => return None,
+        Err(AppError::Cancelled(_)) => (HistoryStatus::Cancelled, 0, None),
+        Err(err) => (HistoryStatus::Error, 0, Some(err.to_string())),
+    };
+    Some(HistoryEntry {
+        id: uuid::Uuid::new_v4().to_string(),
+        connection_id: request.connection_id.to_owned(),
+        database: request.options.database.clone(),
+        sql: request.sql.to_owned(),
+        truncated: false,
+        executed_at,
+        elapsed_ms,
+        rows,
+        status,
+        error,
+    })
+}
+
+pub async fn run_recorded(
+    driver: &dyn DatabaseDriver,
+    history: &HistoryStore,
+    request: &RunRequest<'_>,
+) -> (AppResult<Vec<ResultSet>>, u64) {
+    let executed_at = chrono::Utc::now().to_rfc3339();
+    let started = Instant::now();
+    let result = execute_guarded(driver, request.sql, request.options, request.production).await;
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    if let Some(entry) = history_entry(request, executed_at, elapsed_ms, &result) {
+        let _ = history.append(entry);
+    }
+    (result, elapsed_ms)
+}
+
 #[tauri::command]
 pub async fn execute_query(
     state: State<'_, AppState>,
@@ -50,14 +106,18 @@ pub async fn execute_query(
     let options = validate_query(&sql, options)?;
     let production = state.production(&connection_id).await?;
     let driver = state.driver(&connection_id).await?;
-    let started = Instant::now();
-    let results = {
-        let _running = state.track(&options.query_id, &options.cancel);
-        execute_guarded(driver.as_ref(), &sql, &options, production).await?
+    let request = RunRequest {
+        connection_id: &connection_id,
+        sql: &sql,
+        options: &options,
+        production,
     };
-    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let (result, elapsed_ms) = {
+        let _running = state.track(&options.query_id, &options.cancel);
+        run_recorded(driver.as_ref(), &state.history, &request).await
+    };
     Ok(QueryOutcome {
-        results,
+        results: result?,
         elapsed_ms,
     })
 }
@@ -106,12 +166,21 @@ mod tests {
 
     struct CountingDriver {
         calls: AtomicUsize,
+        failure: Option<fn() -> AppError>,
     }
 
     impl CountingDriver {
         fn new() -> Self {
             Self {
                 calls: AtomicUsize::new(0),
+                failure: None,
+            }
+        }
+
+        fn failing(failure: fn() -> AppError) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                failure: Some(failure),
             }
         }
 
@@ -144,7 +213,10 @@ mod tests {
             _options: &QueryOptions,
         ) -> AppResult<Vec<ResultSet>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(Vec::new())
+            match self.failure {
+                Some(failure) => Err(failure()),
+                None => Ok(vec![ResultSet::affected(7)]),
+            }
         }
 
         async fn fetch_rows(&self, _object: &ObjectRef, _page: Page) -> AppResult<ResultSet> {
@@ -201,6 +273,107 @@ mod tests {
         let result = execute_guarded(&driver, "SELECT 1", &confirmed(false), true).await;
         assert!(result.is_ok());
         assert_eq!(driver.calls(), 1);
+    }
+
+    fn history_store() -> (tempfile::TempDir, HistoryStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HistoryStore::new(dir.path().join("history"));
+        (dir, store)
+    }
+
+    async fn run(
+        driver: &CountingDriver,
+        history: &HistoryStore,
+        sql: &str,
+        confirmed: bool,
+    ) -> AppResult<Vec<ResultSet>> {
+        let options = QueryOptions {
+            database: Some("shop".to_owned()),
+            max_rows: 10,
+            confirmed,
+            ..QueryOptions::default()
+        };
+        let request = RunRequest {
+            connection_id: "c1",
+            sql,
+            options: &options,
+            production: false,
+        };
+        run_recorded(driver, history, &request).await.0
+    }
+
+    #[tokio::test]
+    async fn successful_run_is_recorded_with_rows_and_database() {
+        let (_dir, history) = history_store();
+        let driver = CountingDriver::new();
+        run(&driver, &history, "SELECT 1", false).await.unwrap();
+        let entries = history.list("c1", None, None).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].status, HistoryStatus::Ok);
+        assert_eq!(entries[0].rows, 7);
+        assert_eq!(entries[0].database.as_deref(), Some("shop"));
+        assert_eq!(entries[0].sql, "SELECT 1");
+        assert!(entries[0].error.is_none());
+    }
+
+    #[tokio::test]
+    async fn guard_rejected_run_is_not_recorded() {
+        let (_dir, history) = history_store();
+        let driver = CountingDriver::new();
+        let result = run(&driver, &history, "DELETE FROM t", false).await;
+        assert!(matches!(result, Err(AppError::Guard(_))));
+        assert_eq!(driver.calls(), 0);
+        assert_eq!(history.list("c1", None, None).unwrap(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn confirmed_dangerous_run_is_recorded() {
+        let (_dir, history) = history_store();
+        let driver = CountingDriver::new();
+        run(&driver, &history, "DELETE FROM t", true).await.unwrap();
+        assert_eq!(history.list("c1", None, None).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelled_run_is_recorded_as_cancelled() {
+        let (_dir, history) = history_store();
+        let driver = CountingDriver::failing(AppError::cancelled);
+        let result = run(&driver, &history, "SELECT 1", false).await;
+        assert!(matches!(result, Err(AppError::Cancelled(_))));
+        let entries = history.list("c1", None, None).unwrap();
+        assert_eq!(entries[0].status, HistoryStatus::Cancelled);
+        assert!(entries[0].error.is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_run_is_recorded_as_error_with_message() {
+        let (_dir, history) = history_store();
+        let driver = CountingDriver::failing(|| AppError::query("syntax error near x"));
+        assert!(run(&driver, &history, "SELEC 1", false).await.is_err());
+        let entries = history.list("c1", None, None).unwrap();
+        assert_eq!(entries[0].status, HistoryStatus::Error);
+        assert_eq!(entries[0].error.as_deref(), Some("syntax error near x"));
+    }
+
+    #[tokio::test]
+    async fn history_write_failure_does_not_fail_the_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocked");
+        std::fs::write(&blocker, "x").unwrap();
+        let history = HistoryStore::new(blocker.join("history"));
+        let driver = CountingDriver::new();
+        let result = run(&driver, &history, "SELECT 1", false).await;
+        assert!(result.is_ok());
+        assert_eq!(driver.calls(), 1);
+    }
+
+    #[test]
+    fn rows_total_sums_rows_and_affected() {
+        let with_rows =
+            ResultSet::with_rows(Vec::new(), vec![vec![crate::db::value::Value::Null]; 3], 10);
+        let sets = [with_rows, ResultSet::affected(4)];
+        assert_eq!(rows_total(&sets), 7);
+        assert_eq!(rows_total(&[]), 0);
     }
 
     fn options(max_rows: usize) -> QueryOptions {

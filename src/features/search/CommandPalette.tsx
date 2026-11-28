@@ -7,10 +7,11 @@ import { getCommandContext, runCommand } from "@/features/commands/runtime";
 import { openDataTab, openSavedTab, openSqlTab, useTabs } from "@/features/workspace/tabs";
 import { normalizeTerm } from "@/lib/match";
 import { useSavedQueriesQuery } from "@/lib/queries";
-import type { DbObject, SavedQuery } from "@/types/ipc";
+import type { DbObject, HistoryEntry, SavedQuery } from "@/types/ipc";
 
 import { PaletteCommands } from "./PaletteCommands";
 import { PaletteConnections } from "./PaletteConnections";
+import { PaletteHistory } from "./PaletteHistory";
 import { PaletteObjects, ROW_CLASS } from "./PaletteObjects";
 import { PaletteSavedQueries } from "./PaletteSavedQueries";
 import {
@@ -51,7 +52,7 @@ export function CommandPalette({ state, dispatch }: CommandPaletteProps) {
   const { dispatch: dispatchTab } = useTabs();
   const savedQueries = useSavedQueriesQuery().data;
   const debouncedTerm = useDebouncedValue(term, 250);
-  const { connections, databaseEntries, groups, remoteEnabled } = usePaletteData(
+  const { connections, databaseEntries, groups, historyItems, remoteEnabled } = usePaletteData(
     open && mode === "search",
     debouncedTerm,
   );
@@ -71,11 +72,13 @@ export function CommandPalette({ state, dispatch }: CommandPaletteProps) {
   );
   const commands = visibleCommands(mode, term);
   const visibleGroups = mode === "search" && remoteEnabled ? groups : [];
+  const visibleHistory = mode === "search" ? historyItems : [];
   const showHint = mode === "search" && normalized.length < MIN_REMOTE_CHARS;
   const hasResults =
     rankedConnections.length > 0 ||
     rankedDatabases.length > 0 ||
     rankedSaved.length > 0 ||
+    visibleHistory.length > 0 ||
     commands.length > 0 ||
     visibleGroups.some((group) => group.objects.length > 0 || group.loading || group.error);
 
@@ -99,6 +102,11 @@ export function CommandPalette({ state, dispatch }: CommandPaletteProps) {
 
   function openSaved(query: SavedQuery) {
     dispatchTab(openSavedTab(query));
+    close();
+  }
+
+  function openHistory(entry: HistoryEntry) {
+    dispatchTab(openSqlTab(entry.connectionId, entry.database, entry.sql));
     close();
   }
 
@@ -148,6 +156,11 @@ export function CommandPalette({ state, dispatch }: CommandPaletteProps) {
               normalizedTerm={normalized}
               onOpen={openSaved}
             />
+            <PaletteHistory
+              items={visibleHistory}
+              normalizedTerm={normalized}
+              onOpen={openHistory}
+            />
             <PaletteCommands
               commands={commands}
               normalizedTerm={normalized}
@@ -155,6 +168,7 @@ export function CommandPalette({ state, dispatch }: CommandPaletteProps) {
                 rankedConnections.length > 0 ||
                 rankedDatabases.length > 0 ||
                 rankedSaved.length > 0 ||
+                visibleHistory.length > 0 ||
                 visibleGroups.length > 0
               }
               onRun={runPaletteCommand}

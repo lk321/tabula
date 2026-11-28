@@ -31,7 +31,13 @@ export interface TabsState {
 }
 
 export type TabsAction =
-  | { type: "openSql"; id: string; connectionId: string; database: string | null }
+  | {
+      type: "openSql";
+      id: string;
+      connectionId: string;
+      database: string | null;
+      initialSql?: string;
+    }
   | { type: "openData"; id: string; connectionId: string; object: ObjectRef }
   | { type: "openSaved"; id: string; saved: SavedQuery }
   | { type: "bindSaved"; tabId: string; saved: SavedQuery; dirty: boolean }
@@ -107,6 +113,7 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
   switch (action.type) {
     case "openSql": {
       const querySeq = state.querySeq + 1;
+      const initialSql = action.initialSql ?? "";
       const tab: SqlEditorTabState = {
         id: action.id,
         kind: "sql",
@@ -114,8 +121,8 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         connectionId: action.connectionId,
         database: action.database,
         savedQueryId: null,
-        initialSql: "",
-        dirty: false,
+        initialSql,
+        dirty: initialSql.trim() !== "",
       };
       return { ...state, tabs: [...state.tabs, tab], activeId: tab.id, querySeq };
     }
@@ -231,8 +238,12 @@ export function useTabs(): TabsContextValue {
   return value;
 }
 
-export function openSqlTab(connectionId: string, database: string | null): TabsAction {
-  return { type: "openSql", id: crypto.randomUUID(), connectionId, database };
+export function openSqlTab(
+  connectionId: string,
+  database: string | null,
+  initialSql = "",
+): TabsAction {
+  return { type: "openSql", id: crypto.randomUUID(), connectionId, database, initialSql };
 }
 
 export function openSavedTab(saved: SavedQuery): TabsAction {

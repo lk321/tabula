@@ -5,6 +5,7 @@ import { useMemo, useRef, useState } from "react";
 
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { useEditorHandle } from "@/features/commands/useEditorHandle";
+import { HistoryPanel } from "@/features/history/HistoryPanel";
 import { useSavedQueryActions } from "@/features/saved-queries/useSavedQueryActions";
 import { isDirty, useTabs, type SqlEditorTabState } from "@/features/workspace/tabs";
 import { ipc, queryKeys } from "@/lib/ipc";
@@ -29,6 +30,7 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
   const connection = useConnection(tab.connectionId);
   const [text, setText] = useState(tab.initialSql);
   const { dispatch } = useTabs();
+  const [historyOpen, setHistoryOpen] = useState(false);
   const viewRef = useRef<EditorView | null>(null);
   const { state, request, confirm, dismiss, stop } = useRunQuery(tab);
   const engine = connection.data?.engine;
@@ -91,6 +93,10 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
     if (viewRef.current) void request(viewRef.current.state.doc.toString());
   }
 
+  function toggleHistory() {
+    setHistoryOpen((open) => !open);
+  }
+
   function getText() {
     return viewRef.current?.state.doc.toString() ?? text;
   }
@@ -107,51 +113,66 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
     run: onRunClick,
     runAll: onRunAllClick,
     stop,
+    toggleHistory,
     isRunning: () => state.status === "running",
     getText,
     ...actions,
   });
 
   return (
-    <ResizablePanelGroup orientation="vertical" className="h-full">
-      <ResizablePanel defaultSize={45} minSize={15}>
-        <div className="flex h-full min-h-0 flex-col">
-          <EditorToolbar
-            database={tab.database}
+    <div className="flex h-full min-w-0">
+      <div className="h-full min-w-0 flex-1">
+        <ResizablePanelGroup orientation="vertical" className="h-full">
+          <ResizablePanel defaultSize={45} minSize={15}>
+            <div className="flex h-full min-h-0 flex-col">
+              <EditorToolbar
+                database={tab.database}
+                production={production}
+                running={state.status === "running"}
+                checking={state.status === "checking" || state.status === "confirming"}
+                onRun={onRunClick}
+                onRunAll={onRunAllClick}
+                onStop={stop}
+                historyOpen={historyOpen}
+                onToggleHistory={toggleHistory}
+              />
+              <div className="min-h-0 flex-1">
+                <CodeMirror
+                  value={text}
+                  onChange={onTextChange}
+                  onCreateEditor={(view) => {
+                    viewRef.current = view;
+                  }}
+                  theme="dark"
+                  height="100%"
+                  className="h-full text-sm"
+                  extensions={extensions}
+                  basicSetup={{ foldGutter: false }}
+                />
+              </div>
+            </div>
+          </ResizablePanel>
+          <ResizableHandle />
+          <ResizablePanel defaultSize={55} minSize={15}>
+            <ResultsPanel state={state} />
+          </ResizablePanel>
+          {dialogs}
+          <GuardDialog
+            warnings={state.status === "confirming" ? state.warnings : null}
             production={production}
-            running={state.status === "running"}
-            checking={state.status === "checking" || state.status === "confirming"}
-            onRun={onRunClick}
-            onRunAll={onRunAllClick}
-            onStop={stop}
+            onConfirm={confirm}
+            onCancel={dismiss}
           />
-          <div className="min-h-0 flex-1">
-            <CodeMirror
-              value={text}
-              onChange={onTextChange}
-              onCreateEditor={(view) => {
-                viewRef.current = view;
-              }}
-              theme="dark"
-              height="100%"
-              className="h-full text-sm"
-              extensions={extensions}
-              basicSetup={{ foldGutter: false }}
-            />
-          </div>
-        </div>
-      </ResizablePanel>
-      <ResizableHandle />
-      <ResizablePanel defaultSize={55} minSize={15}>
-        <ResultsPanel state={state} />
-      </ResizablePanel>
-      {dialogs}
-      <GuardDialog
-        warnings={state.status === "confirming" ? state.warnings : null}
-        production={production}
-        onConfirm={confirm}
-        onCancel={dismiss}
-      />
-    </ResizablePanelGroup>
+        </ResizablePanelGroup>
+      </div>
+      {historyOpen && (
+        <HistoryPanel
+          connectionId={tab.connectionId}
+          onClose={() => {
+            setHistoryOpen(false);
+          }}
+        />
+      )}
+    </div>
   );
 }

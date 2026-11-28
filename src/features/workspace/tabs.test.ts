@@ -28,6 +28,22 @@ describe("tabsReducer", () => {
     expect(two.activeId).toBe("b");
   });
 
+  it("opens a query tab with initial SQL that is not bound to a saved query", () => {
+    const state = tabsReducer(initialTabsState, {
+      type: "openSql",
+      id: "a",
+      connectionId: "c1",
+      database: "shop",
+      initialSql: "SELECT 1",
+    });
+    expect(state.tabs[0]).toMatchObject({
+      initialSql: "SELECT 1",
+      savedQueryId: null,
+      database: "shop",
+      dirty: true,
+    });
+  });
+
   it("reuses an open data tab for the same object", () => {
     const first = open(initialTabsState, "a");
     const second = open(first, "b");

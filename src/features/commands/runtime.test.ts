@@ -81,6 +81,7 @@ describe("runCommand", () => {
       run: () => calls.push("run"),
       runAll: () => calls.push("runAll"),
       stop: () => calls.push("stop"),
+      toggleHistory: () => calls.push("history"),
       isRunning: () => false,
       getText: () => "",
       save: () => calls.push("save"),
@@ -96,7 +97,8 @@ describe("runCommand", () => {
     runCommand("query.run");
     runCommand("query.runAll");
     runCommand("query.stop");
-    expect(calls).toEqual(["save", "saveAs", "run", "runAll"]);
+    runCommand("view.history");
+    expect(calls).toEqual(["save", "saveAs", "run", "runAll", "history"]);
     unregister();
     expect(editorHandleCount()).toBe(0);
   });

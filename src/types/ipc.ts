@@ -134,3 +134,18 @@ export interface SavedQueryInput {
   name: string;
   sql: string;
 }
+
+export type HistoryStatus = "ok" | "error" | "cancelled";
+
+export interface HistoryEntry {
+  id: string;
+  connectionId: string;
+  database: string | null;
+  sql: string;
+  truncated: boolean;
+  executedAt: string;
+  elapsedMs: number;
+  rows: number;
+  status: HistoryStatus;
+  error: string | null;
+}

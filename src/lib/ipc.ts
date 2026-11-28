@@ -8,6 +8,7 @@ import type {
   DatabaseInfo,
   DbObject,
   GuardWarning,
+  HistoryEntry,
   ObjectRef,
   Page,
   QueryOptions,
@@ -42,6 +43,13 @@ export const ipc = {
   listSavedQueries: () => invoke<SavedQuery[]>("list_saved_queries"),
   saveSavedQuery: (input: SavedQueryInput) => invoke<SavedQuery>("save_saved_query", { input }),
   deleteSavedQuery: (id: string) => invoke<null>("delete_saved_query", { id }),
+  listHistory: (connectionId: string, term: string, limit?: number) =>
+    invoke<HistoryEntry[]>("list_history", {
+      connectionId,
+      term: term.trim() === "" ? null : term,
+      limit,
+    }),
+  clearHistory: (connectionId: string) => invoke<null>("clear_history", { connectionId }),
 };
 
 const ERROR_KINDS = new Set<unknown>([
@@ -73,6 +81,8 @@ export function errorMessage(error: unknown): string {
 export const queryKeys = {
   connections: ["connections"] as const,
   savedQueries: ["savedQueries"] as const,
+  history: (connectionId: string, term: string) => ["history", connectionId, term] as const,
+  historyOf: (connectionId: string) => ["history", connectionId] as const,
   connection: (connectionId: string) => ["connection", connectionId] as const,
   databases: (connectionId: string) => ["connection", connectionId, "databases"] as const,
   tables: (connectionId: string, database: string) =>

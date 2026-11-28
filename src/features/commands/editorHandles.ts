@@ -2,6 +2,7 @@ export interface EditorHandle {
   run: () => void;
   runAll: () => void;
   stop: () => void;
+  toggleHistory: () => void;
   isRunning: () => boolean;
   getText: () => string;
   save: () => void;

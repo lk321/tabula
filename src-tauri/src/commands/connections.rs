@@ -35,7 +35,8 @@ pub async fn delete_connection(state: State<'_, AppState>, id: String) -> AppRes
     state.store.lock().await.delete(&id)?;
     state.evict(&id).await;
     storage::delete_password(&state.keyring_service, &id)?;
-    state.saved.lock().await.delete_for_connection(&id)
+    state.saved.lock().await.delete_for_connection(&id)?;
+    state.history.delete_for_connection(&id)
 }
 
 #[tauri::command]

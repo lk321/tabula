@@ -1,4 +1,4 @@
-import { Play, Square } from "lucide-react";
+import { History, Play, Square } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,8 @@ interface EditorToolbarProps {
   onRun: () => void;
   onRunAll: () => void;
   onStop: () => void;
+  historyOpen: boolean;
+  onToggleHistory: () => void;
 }
 
 export function EditorToolbar({
@@ -22,6 +24,8 @@ export function EditorToolbar({
   onRun,
   onRunAll,
   onStop,
+  historyOpen,
+  onToggleHistory,
 }: EditorToolbarProps) {
   return (
     <div className="border-border flex h-9 shrink-0 items-center gap-3 border-b px-2">
@@ -65,6 +69,17 @@ export function EditorToolbar({
       </Button>
       <span className="text-muted-foreground text-xs">{database ?? "default database"}</span>
       {production && <Badge variant="destructive">PRODUCTION</Badge>}
+      <Button
+        size="sm"
+        variant={historyOpen ? "secondary" : "ghost"}
+        className="ml-auto h-7 gap-1.5"
+        title={`Query history ${shortcutLabel("view.history")}`}
+        aria-pressed={historyOpen}
+        onClick={onToggleHistory}
+      >
+        <History className="size-3.5" />
+        History
+      </Button>
     </div>
   );
 }

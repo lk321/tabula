@@ -5,8 +5,11 @@ import { useConnectionsQuery } from "@/lib/queries";
 import type { ConnectionConfig, DatabaseInfo, DbObject } from "@/types/ipc";
 
 import type { DatabaseEntry } from "./rank";
+import type { PaletteHistoryItem } from "./PaletteHistory";
 
 export const MIN_REMOTE_CHARS = 2;
+const HISTORY_PER_CONNECTION = 3;
+const HISTORY_TOTAL = 8;
 
 export interface ObjectGroup {
   connection: ConnectionConfig;
@@ -67,5 +70,31 @@ export function usePaletteData(open: boolean, remoteTerm: string) {
     };
   });
 
-  return { connections, databaseEntries, groups, remoteEnabled };
+  const historyQueries = useQueries({
+    queries: opened.map(({ connection }) => ({
+      queryKey: queryKeys.history(connection.id, term),
+      queryFn: () => ipc.listHistory(connection.id, term),
+      enabled: remoteEnabled,
+      staleTime: 30_000,
+    })),
+  });
+
+  const historyItems: PaletteHistoryItem[] = [];
+  if (remoteEnabled) {
+    opened.forEach(({ connection }, index) => {
+      const entries = historyQueries[index].data ?? [];
+      for (const entry of entries.slice(0, HISTORY_PER_CONNECTION)) {
+        historyItems.push({ entry, connectionName: connection.name });
+      }
+    });
+    historyItems.sort((a, b) => b.entry.executedAt.localeCompare(a.entry.executedAt));
+  }
+
+  return {
+    connections,
+    databaseEntries,
+    groups,
+    historyItems: historyItems.slice(0, HISTORY_TOTAL),
+    remoteEnabled,
+  };
 }

@@ -250,6 +250,17 @@ export const staticCommands: Command[] = [
     },
   },
   {
+    id: "view.history",
+    title: "Show Query History",
+    group: "View",
+    shortcut: { key: "y", mod: true },
+    menu: { submenu: "view", order: 35 },
+    enabled: (ctx) => activeHandle(ctx) !== undefined,
+    run: (ctx) => {
+      activeHandle(ctx)?.toggleHistory();
+    },
+  },
+  {
     id: "query.refreshConnection",
     title: "Refresh Connection",
     group: "Query",

@@ -19,6 +19,9 @@ export function useEditorHandle(tabId: string, handle: EditorHandle) {
         stop: () => {
           latest.current.stop();
         },
+        toggleHistory: () => {
+          latest.current.toggleHistory();
+        },
         isRunning: () => latest.current.isRunning(),
         getText: () => latest.current.getText(),
         save: () => {

@@ -2,6 +2,7 @@ pub mod commands;
 pub mod db;
 pub mod error;
 pub mod guard;
+pub mod history;
 pub mod saved_queries;
 pub mod state;
 pub mod storage;
@@ -20,7 +21,8 @@ pub fn run() {
             let service = app.config().identifier.clone();
             app.manage(state::AppState::new(
                 storage::ConnectionStore::new(dir.clone()),
-                saved_queries::SavedQueryStore::new(dir),
+                saved_queries::SavedQueryStore::new(dir.clone()),
+                history::HistoryStore::new(dir.join("history")),
                 service,
             ));
             Ok(())
@@ -42,6 +44,8 @@ pub fn run() {
             saved::list_saved_queries,
             saved::save_saved_query,
             saved::delete_saved_query,
+            commands::history::list_history,
+            commands::history::clear_history,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
