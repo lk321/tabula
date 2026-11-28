@@ -324,3 +324,25 @@ export interface HistoryEntry {
   status: HistoryStatus;
   error: string | null;
 }
+
+export interface ColumnValue {
+  column: string;
+  value: JsonValue;
+}
+
+export type RowChange =
+  | { kind: "update"; key: ColumnValue[]; set: ColumnValue[] }
+  | { kind: "insert"; values: ColumnValue[] }
+  | { kind: "delete"; key: ColumnValue[] }
+  | { kind: "replace"; key: ColumnValue[]; original: string; document: string }
+  | { kind: "insertDocument"; document: string };
+
+export interface ChangeSet {
+  object: ObjectRef;
+  keyColumns: string[];
+  changes: RowChange[];
+}
+
+export interface ApplyResult {
+  applied: number;
+}

@@ -1,4 +1,5 @@
 mod convert;
+mod edit;
 mod exec;
 mod guard;
 mod metadata;
@@ -18,6 +19,7 @@ use tokio::sync::OnceCell;
 use self::convert::result_from_docs;
 use self::exec::Context;
 use crate::db::driver::DatabaseDriver;
+use crate::db::edit::{ApplyResult, ChangeSet};
 use crate::db::rowquery::RowQuery;
 use crate::db::types::{
     Capabilities, ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, DocumentQuery,
@@ -282,6 +284,18 @@ impl DatabaseDriver for MongoDriver {
     ) -> AppResult<ResultSet> {
         self.fetch_documents(object, &DocumentQuery::default(), page)
             .await
+    }
+
+    async fn preview_changes(&self, change_set: &ChangeSet) -> AppResult<Vec<String>> {
+        edit::preview(self, change_set).await
+    }
+
+    async fn apply_changes(&self, change_set: &ChangeSet) -> AppResult<ApplyResult> {
+        edit::apply(self, change_set).await
+    }
+
+    async fn document_text(&self, object: &ObjectRef, id_json: &str) -> AppResult<String> {
+        edit::document_text(self, object, id_json).await
     }
 
     async fn fetch_documents(

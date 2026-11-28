@@ -12,6 +12,9 @@ use tabula_lib::db::value::Value;
 use tabula_lib::error::AppError;
 use tokio_util::sync::CancellationToken;
 
+#[path = "edit_common/mod.rs"]
+mod edit_common;
+
 fn parse_ado(url: &str) -> ConnectionConfig {
     let mut config = ConnectionConfig {
         id: "mssql-it".to_owned(),
@@ -1053,4 +1056,31 @@ async fn save_tran_and_rollback_to_it_keep_the_transaction() {
     assert_eq!(visible_rows(&driver, &table).await, 2);
     drop_table(&driver, &table).await;
     driver.close().await;
+}
+
+#[tokio::test]
+async fn edit_change_sets_apply_atomically() {
+    let Some(config) = env_config() else { return };
+    let driver = MssqlDriver::new(config).unwrap();
+    for (suffix, pk) in [("with_pk", " PRIMARY KEY"), ("no_pk", "")] {
+        let table = unique_name(&format!("tabula_edit_{suffix}"));
+        let target = edit_common::Target {
+            driver: &driver,
+            object: ObjectRef {
+                database: "tempdb".to_owned(),
+                schema: Some("dbo".to_owned()),
+                name: table.clone(),
+            },
+            qualified: format!("[tempdb].[dbo].[{table}]"),
+            create_sql: format!(
+                "CREATE TABLE [dbo].[{table}] (id int NOT NULL{pk}, name nvarchar(50) NULL, n int NULL)"
+            ),
+            drop_sql: format!("DROP TABLE [dbo].[{table}]"),
+        };
+        if pk.is_empty() {
+            edit_common::no_key_rejected(&target).await;
+        } else {
+            edit_common::sql_scenario(&target).await;
+        }
+    }
 }

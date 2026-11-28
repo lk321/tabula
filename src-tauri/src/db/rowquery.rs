@@ -95,7 +95,7 @@ impl Flavor {
         }
     }
 
-    fn table(self, object: &ObjectRef, default_schema: &str) -> String {
+    pub(crate) fn table(self, object: &ObjectRef, default_schema: &str) -> String {
         match self {
             Self::MySql | Self::Sqlite => {
                 format!(
@@ -162,7 +162,7 @@ fn number_literal(value: &Json) -> Option<String> {
     parsed.is_finite().then_some(text)
 }
 
-fn literal(flavor: Flavor, column: &ColumnInfo, value: &Json) -> AppResult<String> {
+pub(crate) fn literal(flavor: Flavor, column: &ColumnInfo, value: &Json) -> AppResult<String> {
     match (value, column.kind) {
         (Json::Null, _) => Ok("NULL".to_owned()),
         (_, ColumnKind::Integer | ColumnKind::Float | ColumnKind::Decimal) => number_literal(value)

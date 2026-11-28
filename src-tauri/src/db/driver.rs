@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use sqlparser::dialect::Dialect;
 use tokio::sync::{Mutex, MutexGuard};
 
+use super::edit::{ApplyResult, ChangeSet};
 use super::mongo::MongoDriver;
 use super::mssql::MssqlDriver;
 use super::mysql::MySqlDriver;
@@ -86,6 +87,18 @@ pub trait DatabaseDriver: Send + Sync {
         _page: Page,
     ) -> AppResult<ResultSet> {
         Err(AppError::query("document queries are not supported"))
+    }
+
+    async fn preview_changes(&self, _change_set: &ChangeSet) -> AppResult<Vec<String>> {
+        Err(AppError::query("editing is not supported"))
+    }
+
+    async fn apply_changes(&self, _change_set: &ChangeSet) -> AppResult<ApplyResult> {
+        Err(AppError::query("editing is not supported"))
+    }
+
+    async fn document_text(&self, _object: &ObjectRef, _id_json: &str) -> AppResult<String> {
+        Err(AppError::query("document editing is not supported"))
     }
 }
 

@@ -11,7 +11,7 @@ pub mod storage;
 
 use tauri::Manager;
 
-use commands::{connections, explorer, export, query, saved, transactions};
+use commands::{connections, edit, explorer, export, query, saved, transactions};
 
 pub fn install_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -91,6 +91,9 @@ pub fn run() {
             query::get_capabilities,
             query::check_query,
             query::cancel_query,
+            edit::preview_changes,
+            edit::apply_changes,
+            edit::get_document_text,
             saved::list_saved_queries,
             saved::save_saved_query,
             saved::delete_saved_query,

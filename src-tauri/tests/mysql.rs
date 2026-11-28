@@ -14,6 +14,9 @@ use tabula_lib::db::value::Value;
 use tabula_lib::error::AppError;
 use tokio_util::sync::CancellationToken;
 
+#[path = "edit_common/mod.rs"]
+mod edit_common;
+
 static TABLE_COUNTER: AtomicU32 = AtomicU32::new(0);
 
 struct Fixture {
@@ -946,4 +949,28 @@ async fn rollback_to_savepoint_keeps_the_transaction() {
         .await
         .unwrap();
     driver.close().await;
+}
+
+#[tokio::test]
+async fn edit_change_sets_apply_atomically() {
+    let Some(fixture) = fixture() else { return };
+    let driver = MySqlDriver::new(fixture.config.clone()).unwrap();
+    for (suffix, pk) in [("with_pk", " PRIMARY KEY"), ("no_pk", "")] {
+        let table = format!("{}_{suffix}", unique_table());
+        let target = edit_common::Target {
+            driver: &driver,
+            object: object(&fixture.database, &table),
+            qualified: format!("`{}`.`{table}`", fixture.database),
+            create_sql: format!(
+                "CREATE TABLE `{}`.`{table}` (id INT NOT NULL{pk}, name VARCHAR(50) NULL, n INT NULL)",
+                fixture.database
+            ),
+            drop_sql: format!("DROP TABLE `{}`.`{table}`", fixture.database),
+        };
+        if pk.is_empty() {
+            edit_common::no_key_rejected(&target).await;
+        } else {
+            edit_common::sql_scenario(&target).await;
+        }
+    }
 }

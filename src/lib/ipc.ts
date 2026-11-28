@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type {
   AppError,
+  ApplyResult,
+  ChangeSet,
   Capabilities,
   ColumnInfo,
   ConnectionConfig,
@@ -53,6 +55,12 @@ export const ipc = {
     invoke<number>("count_rows", { connectionId, object, query }),
   fetchDocuments: (connectionId: string, object: ObjectRef, spec: DocumentQuery, page: Page) =>
     invoke<ResultSet>("fetch_documents", { connectionId, object, spec, page }),
+  previewChanges: (connectionId: string, changeSet: ChangeSet) =>
+    invoke<string[]>("preview_changes", { connectionId, changeSet }),
+  applyChanges: (connectionId: string, changeSet: ChangeSet, confirmed: boolean) =>
+    invoke<ApplyResult>("apply_changes", { connectionId, changeSet, confirmed }),
+  getDocumentText: (connectionId: string, object: ObjectRef, idJson: string) =>
+    invoke<string>("get_document_text", { connectionId, object, idJson }),
   getCapabilities: (connectionId: string) =>
     invoke<Capabilities>("get_capabilities", { connectionId }),
   checkQuery: (connectionId: string, sql: string) =>

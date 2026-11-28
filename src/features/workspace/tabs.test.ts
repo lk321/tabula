@@ -289,6 +289,23 @@ describe("tabsReducer saved queries", () => {
     expect(closed.tabs).toHaveLength(0);
     expect(closed.pendingCloseId).toBeNull();
   });
+
+  it("holds data tabs with pending edits for confirmation", () => {
+    const opened = tabsReducer(initialTabsState, {
+      type: "openData",
+      id: "d",
+      connectionId: "c1",
+      object: orders,
+    });
+    expect(tabsReducer(opened, { type: "requestClose", id: "d" }).tabs).toHaveLength(0);
+    const dirty = tabsReducer(opened, { type: "setDirty", tabId: "d", dirty: true });
+    expect(tabsReducer(dirty, { type: "setDirty", tabId: "d", dirty: true })).toBe(dirty);
+    const pending = tabsReducer(dirty, { type: "requestClose", id: "d" });
+    expect(pending.tabs).toHaveLength(1);
+    expect(pending.pendingCloseId).toBe("d");
+    const clean = tabsReducer(dirty, { type: "setDirty", tabId: "d", dirty: false });
+    expect(tabsReducer(clean, { type: "requestClose", id: "d" }).tabs).toHaveLength(0);
+  });
 });
 
 describe("transactions in tabs", () => {

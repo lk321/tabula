@@ -1,4 +1,5 @@
 mod convert;
+mod edit;
 mod metadata;
 mod pool;
 mod query;
@@ -18,6 +19,7 @@ use self::pool::{
 };
 use self::query::{last_row_count, query_error, run_batch, use_database};
 use crate::db::driver::{DatabaseDriver, Session, SessionId, SessionMap, session_ended};
+use crate::db::edit::{ApplyResult, ChangeSet, plan_sql, texts};
 use crate::db::rowquery::{Flavor, RowQuery, SqlSpec, count_from, count_sql, select_sql};
 use crate::db::session_guard::{SessionFlavor, check_session_sql};
 use crate::db::types::{
@@ -305,6 +307,16 @@ impl DatabaseDriver for MssqlDriver {
                 .ok_or_else(|| AppError::query("the page query returned no result set"))
         })
         .await
+    }
+
+    async fn preview_changes(&self, change_set: &ChangeSet) -> AppResult<Vec<String>> {
+        let plan = plan_sql(self, Flavor::Mssql, "dbo", change_set).await?;
+        Ok(texts(&plan))
+    }
+
+    async fn apply_changes(&self, change_set: &ChangeSet) -> AppResult<ApplyResult> {
+        let plan = plan_sql(self, Flavor::Mssql, "dbo", change_set).await?;
+        edit::apply(self, change_set, plan).await
     }
 
     async fn count_rows(&self, object: &ObjectRef, query: &RowQuery) -> AppResult<u64> {

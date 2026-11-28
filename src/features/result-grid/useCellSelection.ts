@@ -7,17 +7,29 @@ export interface CellPosition {
   col: number;
 }
 
-interface Selection extends CellPosition {
-  source: ResultSet;
+interface Selection {
+  source: ResultSet["columns"];
+  rowId: string | number;
+  col: number;
 }
 
-export function useCellSelection(result: ResultSet) {
+export function useCellSelection(result: ResultSet, rowIds?: readonly string[]) {
   const [selection, setSelection] = useState<Selection | null>(null);
+  const row =
+    selection?.source === result.columns
+      ? typeof selection.rowId === "number"
+        ? selection.rowId
+        : (rowIds?.indexOf(selection.rowId) ?? -1)
+      : -1;
   const selected: CellPosition | null =
-    selection?.source === result ? { row: selection.row, col: selection.col } : null;
+    selection && row >= 0 && row < result.rows.length ? { row, col: selection.col } : null;
 
   function select(position: CellPosition) {
-    setSelection({ source: result, row: position.row, col: position.col });
+    setSelection({
+      source: result.columns,
+      rowId: rowIds ? (rowIds[position.row] ?? position.row) : position.row,
+      col: position.col,
+    });
   }
 
   function move(deltaRow: number, deltaCol: number): CellPosition | null {

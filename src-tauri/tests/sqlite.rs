@@ -12,6 +12,9 @@ use tabula_lib::error::AppError;
 use tabula_lib::guard;
 use tokio_util::sync::CancellationToken;
 
+#[path = "edit_common/mod.rs"]
+mod edit_common;
+
 fn config(path: &std::path::Path) -> ConnectionConfig {
     ConnectionConfig {
         id: "sqlite-it".to_owned(),
@@ -772,4 +775,29 @@ async fn rollback_to_savepoint_keeps_the_transaction() {
     run("INSERT INTO tx_items VALUES (2)").await.unwrap();
     driver.end_session(&id, true).await.unwrap();
     assert_eq!(visible_rows(&driver).await, 2);
+}
+
+#[tokio::test]
+async fn edit_change_sets_apply_atomically() {
+    let (_dir, driver) = driver();
+    for (suffix, pk) in [("with_pk", " PRIMARY KEY"), ("no_pk", "")] {
+        let table = format!("edit_{suffix}");
+        let object = ObjectRef {
+            database: "main".to_owned(),
+            schema: None,
+            name: table.clone(),
+        };
+        let target = edit_common::Target {
+            driver: &driver,
+            object,
+            qualified: format!("\"main\".\"{table}\""),
+            create_sql: format!("CREATE TABLE {table} (id INTEGER{pk}, name TEXT, n INTEGER)"),
+            drop_sql: format!("DROP TABLE {table}"),
+        };
+        if pk.is_empty() {
+            edit_common::no_key_rejected(&target).await;
+        } else {
+            edit_common::sql_scenario(&target).await;
+        }
+    }
 }

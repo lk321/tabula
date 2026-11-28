@@ -14,6 +14,9 @@ use tabula_lib::error::AppError;
 use tabula_lib::guard;
 use tokio_util::sync::CancellationToken;
 
+#[path = "edit_common/mod.rs"]
+mod edit_common;
+
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 fn env_config() -> Option<ConnectionConfig> {
@@ -1025,4 +1028,28 @@ async fn rollback_to_savepoint_recovers_an_aborted_transaction() {
     assert_eq!(visible_rows(&driver, &table).await, 2);
     drop_table(&driver, &table).await;
     driver.close().await;
+}
+
+#[tokio::test]
+async fn edit_change_sets_apply_atomically() {
+    let Some(config) = env_config() else { return };
+    let database = config.database.clone().unwrap();
+    let driver = PostgresDriver::new(&config).unwrap();
+    for (suffix, pk) in [("with_pk", " PRIMARY KEY"), ("no_pk", "")] {
+        let table = unique(&format!("tabula_edit_{suffix}"));
+        let target = edit_common::Target {
+            driver: &driver,
+            object: table_ref(&database, "public", &table),
+            qualified: format!("\"public\".\"{table}\""),
+            create_sql: format!(
+                "CREATE TABLE \"public\".\"{table}\" (id INT NOT NULL{pk}, name VARCHAR(50), n INT)"
+            ),
+            drop_sql: format!("DROP TABLE \"public\".\"{table}\""),
+        };
+        if pk.is_empty() {
+            edit_common::no_key_rejected(&target).await;
+        } else {
+            edit_common::sql_scenario(&target).await;
+        }
+    }
 }

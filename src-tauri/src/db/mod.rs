@@ -1,4 +1,5 @@
 pub mod driver;
+pub mod edit;
 pub mod mongo;
 pub mod mssql;
 pub mod mysql;

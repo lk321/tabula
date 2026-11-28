@@ -1,4 +1,5 @@
 pub mod connections;
+pub mod edit;
 pub mod explorer;
 pub mod export;
 pub mod history;

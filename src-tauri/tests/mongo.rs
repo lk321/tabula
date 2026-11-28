@@ -794,3 +794,173 @@ async fn drop_database_removes_it() {
     let after = driver.get_databases().await.unwrap();
     assert!(after.iter().all(|d| d.name != db));
 }
+
+#[allow(clippy::needless_pass_by_value)]
+fn mongo_change_set(db: &str, changes: serde_json::Value) -> tabula_lib::db::edit::ChangeSet {
+    serde_json::from_value(json!({
+        "object": {"database": db, "schema": null, "name": "docs"},
+        "keyColumns": ["_id"],
+        "changes": changes,
+    }))
+    .unwrap()
+}
+
+fn docs_object(db: &str) -> ObjectRef {
+    ObjectRef {
+        database: db.to_owned(),
+        schema: None,
+        name: "docs".to_owned(),
+    }
+}
+
+async fn raw_collection(db: &str) -> mongodb::Collection<mongodb::bson::Document> {
+    let client = mongodb::Client::with_uri_str(env_url().unwrap())
+        .await
+        .unwrap();
+    client.database(db).collection("docs")
+}
+
+fn typed_document() -> mongodb::bson::Document {
+    use mongodb::bson::{Binary, Bson, Decimal128, doc, spec::BinarySubtype};
+    doc! {
+        "_id": 1_i32,
+        "name": "n",
+        "long": 7_i64,
+        "big": 9_007_199_254_740_993_i64,
+        "dbl": 2.0_f64,
+        "dec": Bson::Decimal128("1.10".parse::<Decimal128>().unwrap()),
+        "int": 5_i32,
+        "date": mongodb::bson::DateTime::from_millis(1_704_164_645_000),
+        "bin": Binary { subtype: BinarySubtype::Generic, bytes: vec![1, 2, 3] },
+        "nested": { "arr": [Bson::Int64(1), Bson::Double(2.5)] },
+    }
+}
+
+async fn edit_text(driver: &MongoDriver, db: &str, change: impl Fn(String) -> String) {
+    let original = driver.document_text(&docs_object(db), "1").await.unwrap();
+    let edited = change(original.clone());
+    assert_ne!(original, edited);
+    let changes = mongo_change_set(
+        db,
+        json!([{
+            "kind": "replace",
+            "key": [{"column": "_id", "value": 1}],
+            "original": original,
+            "document": edited,
+        }]),
+    );
+    let preview = driver.preview_changes(&changes).await.unwrap();
+    assert!(
+        preview.iter().any(|line| line.contains("updateOne")),
+        "{preview:?}"
+    );
+    assert!(!preview.iter().any(|line| line.contains("replaceOne")));
+    driver.apply_changes(&changes).await.unwrap();
+}
+
+#[tokio::test]
+async fn edit_keeps_untouched_bson_types_exactly() {
+    use mongodb::bson::Bson;
+    let Some(driver) = driver() else { return };
+    let db = unique("tabula_it_types");
+    let collection = raw_collection(&db).await;
+    collection.insert_one(typed_document()).await.unwrap();
+
+    edit_text(&driver, &db, |text| {
+        text.replace("\"name\": \"n\"", "\"name\": \"renamed\"")
+    })
+    .await;
+    let after = collection
+        .find_one(mongodb::bson::doc! {"_id": 1})
+        .await
+        .unwrap()
+        .unwrap();
+    let mut expected = typed_document();
+    expected.insert("name", "renamed");
+    assert_eq!(after, expected);
+    assert!(matches!(after.get("long"), Some(Bson::Int64(7))));
+    assert!(matches!(after.get("dbl"), Some(Bson::Double(v)) if (*v - 2.0).abs() < f64::EPSILON));
+
+    edit_text(&driver, &db, |text| {
+        text.replace("\"long\": 7", "\"long\": 8")
+            .replace("\"dbl\": 2.0", "\"dbl\": 3")
+    })
+    .await;
+    let after = collection
+        .find_one(mongodb::bson::doc! {"_id": 1})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(after.get("long"), Some(Bson::Int64(8))));
+    assert!(matches!(after.get("dbl"), Some(Bson::Double(v)) if (*v - 3.0).abs() < f64::EPSILON));
+    assert_eq!(after.get("big"), expected.get("big"));
+    assert_eq!(after.get("nested"), expected.get("nested"));
+    assert_eq!(after.get("dec"), expected.get("dec"));
+    cleanup(&driver, &db).await;
+}
+
+#[tokio::test]
+async fn edit_inserts_deletes_and_detects_stale_documents() {
+    let Some(driver) = driver() else { return };
+    let db = unique("tabula_it_edit");
+    let collection = raw_collection(&db).await;
+    collection
+        .insert_many(vec![
+            mongodb::bson::doc! {"_id": 1, "name": "a"},
+            mongodb::bson::doc! {"_id": 2, "name": "b"},
+            mongodb::bson::doc! {"_id": 3, "name": "c"},
+        ])
+        .await
+        .unwrap();
+    let original = driver.document_text(&docs_object(&db), "1").await.unwrap();
+    let changes = mongo_change_set(
+        &db,
+        json!([
+            {"kind": "replace", "key": [{"column": "_id", "value": 1}], "original": original,
+             "document": original.replace("\"a\"", "\"A\"")},
+            {"kind": "insertDocument", "document": "{\"_id\": 4, \"n\": 2.0, \"big\": {\"$numberLong\": \"9007199254740993\"}}"},
+            {"kind": "delete", "key": [{"column": "_id", "value": 3}]},
+        ]),
+    );
+    let preview = driver.preview_changes(&changes).await.unwrap();
+    assert!(preview.iter().any(|line| line.contains("insertOne")));
+    assert!(preview.iter().any(|line| line.contains("deleteOne")));
+    let denied = tabula_lib::commands::edit::apply_guarded(&driver, &changes, true, false).await;
+    assert!(matches!(denied, Err(AppError::Guard(_))));
+    assert_eq!(driver.apply_changes(&changes).await.unwrap().applied, 3);
+    let inserted = collection
+        .find_one(mongodb::bson::doc! {"_id": 4})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        inserted.get("n"),
+        Some(mongodb::bson::Bson::Double(_))
+    ));
+    assert!(matches!(
+        inserted.get("big"),
+        Some(mongodb::bson::Bson::Int64(9_007_199_254_740_993))
+    ));
+
+    collection
+        .update_one(
+            mongodb::bson::doc! {"_id": 1},
+            mongodb::bson::doc! {"$set": {"name": "someone else"}},
+        )
+        .await
+        .unwrap();
+    let error = driver.apply_changes(&changes).await.unwrap_err();
+    assert!(
+        error.to_string().contains("changed by someone else"),
+        "{error}"
+    );
+
+    let wrong_key = serde_json::from_value(json!({
+        "object": {"database": db, "schema": null, "name": "docs"},
+        "keyColumns": ["name"],
+        "changes": [{"kind": "delete", "key": [{"column": "name", "value": "A"}]}],
+    }))
+    .unwrap();
+    assert!(driver.apply_changes(&wrong_key).await.is_err());
+    cleanup(&driver, &db).await;
+}

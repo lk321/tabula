@@ -27,6 +27,7 @@ export interface DataViewTabState {
   title: string;
   connectionId: string;
   object: ObjectRef;
+  dirty?: boolean;
 }
 
 export interface StructureTabState {
@@ -85,6 +86,7 @@ export function isDirty(text: string, savedSql: string | null): boolean {
 }
 
 export function closeDecision(tab: WorkspaceTab | undefined): TabCloseDecision {
+  if (tab?.kind === "data") return tab.dirty === true ? "confirm" : "close";
   return closeDecisionFor(tab?.kind === "sql" ? tab : null);
 }
 
@@ -193,10 +195,17 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
     }
     case "setDirty": {
       const target = state.tabs.find((tab) => tab.id === action.tabId);
-      if (target?.kind !== "sql" || target.dirty === action.dirty) return state;
-      return mapSqlTabs(state, (tab) =>
-        tab.id === action.tabId ? { ...tab, dirty: action.dirty } : tab,
-      );
+      if (!target || target.kind === "structure" || (target.dirty ?? false) === action.dirty) {
+        return state;
+      }
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          tab.id === action.tabId && tab.kind !== "structure"
+            ? { ...tab, dirty: action.dirty }
+            : tab,
+        ),
+      };
     }
     case "tx": {
       const target = state.tabs.find((tab) => tab.id === action.tabId);
