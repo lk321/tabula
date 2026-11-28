@@ -50,6 +50,8 @@ export const ipc = {
       limit,
     }),
   clearHistory: (connectionId: string) => invoke<null>("clear_history", { connectionId }),
+  saveExport: (suggestedName: string, extension: string, contents: string) =>
+    invoke<string | null>("save_export", { suggestedName, extension, contents }),
 };
 
 const ERROR_KINDS = new Set<unknown>([

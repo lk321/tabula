@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Loader2, RefreshCw } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { ExportMenu } from "@/features/export/ExportMenu";
 import { ResultGrid } from "@/features/result-grid/ResultGrid";
 import { objectLabel, type DataViewTabState } from "@/features/workspace/tabs";
 import { errorMessage, ipc, queryKeys } from "@/lib/ipc";
@@ -39,6 +40,12 @@ export function DataViewTab({ tab }: { tab: DataViewTabState }) {
           )}
           Refresh
         </Button>
+        <ExportMenu
+          result={data ?? null}
+          connectionId={tab.connectionId}
+          defaultTable={objectLabel(tab.object)}
+          fileBase={tab.object.name}
+        />
         <div className="ml-auto flex items-center gap-2">
           {data && rowCount > 0 && (
             <span className="text-muted-foreground">

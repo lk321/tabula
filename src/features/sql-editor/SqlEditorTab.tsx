@@ -168,7 +168,7 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
           </ResizablePanel>
           <ResizableHandle />
           <ResizablePanel defaultSize={55} minSize={15}>
-            <ResultsPanel state={state} />
+            <ResultsPanel state={state} connectionId={tab.connectionId} />
           </ResizablePanel>
           {dialogs}
           <GuardDialog

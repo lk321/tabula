@@ -9,7 +9,7 @@ pub mod storage;
 
 use tauri::Manager;
 
-use commands::{connections, explorer, query, saved};
+use commands::{connections, explorer, export, query, saved};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -47,6 +47,7 @@ pub fn run() {
             saved::delete_saved_query,
             commands::history::list_history,
             commands::history::clear_history,
+            export::save_export,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -2,6 +2,7 @@ import { Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ExportMenu } from "@/features/export/ExportMenu";
 import { ResultGrid } from "@/features/result-grid/ResultGrid";
 import type { QueryOutcome, ResultSet } from "@/types/ipc";
 
@@ -86,20 +87,30 @@ function FailureNotice({ message, cancelled }: { message: string; cancelled: boo
   );
 }
 
-function ResultTabs({ outcome, tabsKey }: { outcome: QueryOutcome; tabsKey: number }) {
+function ResultTabs({ outcome, connectionId }: { outcome: QueryOutcome; connectionId: string }) {
+  const [active, setActive] = useState("0");
+  const shown = outcome.results.at(Number(active)) ?? null;
   return (
-    <Tabs key={tabsKey} defaultValue="0" className="min-h-0 flex-1 gap-0">
-      <TabsList variant="line" className="h-8 shrink-0 justify-start px-2">
-        {outcome.results.map((result, index) => (
-          <TabsTrigger
-            key={`tab-${String(index)}-${String(result.columns.length)}`}
-            value={String(index)}
-            className="flex-none text-xs"
-          >
-            {`Result ${String(index + 1)}`}
-          </TabsTrigger>
-        ))}
-      </TabsList>
+    <Tabs value={active} onValueChange={setActive} className="min-h-0 flex-1 gap-0">
+      <div className="flex shrink-0 items-center pr-2">
+        <TabsList variant="line" className="h-8 flex-1 justify-start px-2">
+          {outcome.results.map((result, index) => (
+            <TabsTrigger
+              key={`tab-${String(index)}-${String(result.columns.length)}`}
+              value={String(index)}
+              className="flex-none text-xs"
+            >
+              {`Result ${String(index + 1)}`}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <ExportMenu
+          result={shown}
+          connectionId={connectionId}
+          defaultTable="result"
+          fileBase="result"
+        />
+      </div>
       {outcome.results.map((result, index) => (
         <TabsContent
           key={`content-${String(index)}-${String(result.columns.length)}`}
@@ -125,7 +136,7 @@ function visibleState(state: RunState): Settled {
   return state;
 }
 
-export function ResultsPanel({ state }: { state: RunState }) {
+export function ResultsPanel({ state, connectionId }: { state: RunState; connectionId: string }) {
   const shown = visibleState(state);
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -133,7 +144,9 @@ export function ResultsPanel({ state }: { state: RunState }) {
       {shown.status === "failed" && (
         <FailureNotice message={shown.message} cancelled={shown.cancelled} />
       )}
-      {shown.status === "done" && <ResultTabs outcome={shown.outcome} tabsKey={shown.startedAt} />}
+      {shown.status === "done" && (
+        <ResultTabs key={shown.startedAt} outcome={shown.outcome} connectionId={connectionId} />
+      )}
     </div>
   );
 }
