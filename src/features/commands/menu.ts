@@ -54,6 +54,7 @@ export function menuSpec(commands: readonly Command[]): SubmenuSpec[] {
       text: "Tabula",
       entries: [
         ...predefined("About"),
+        ...commandEntries(commands, "app"),
         SEPARATOR,
         ...predefined("Hide", "HideOthers", "ShowAll"),
         SEPARATOR,

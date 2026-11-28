@@ -17,13 +17,34 @@ pub fn install_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
+fn updater_pubkey_configured(config: &tauri::Config) -> bool {
+    config
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|value| value.get("pubkey"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|key| !key.trim().is_empty())
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn updater_configured(app: tauri::AppHandle) -> bool {
+    updater_pubkey_configured(app.config())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_crypto_provider();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
+            if updater_pubkey_configured(app.config()) {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
             let dir = app.path().app_config_dir()?;
             std::fs::create_dir_all(&dir)?;
             let service = app.config().identifier.clone();
@@ -38,6 +59,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updater_configured,
             connections::list_connections,
             connections::save_connection,
             connections::delete_connection,

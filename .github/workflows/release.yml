@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            rust-targets: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin --bundles app,dmg
+          - os: macos-latest
+            rust-targets: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin --bundles app,dmg
+          - os: windows-latest
+            rust-targets: ""
+            args: --bundles nsis,msi
+          - os: ubuntu-22.04
+            rust-targets: ""
+            args: --bundles deb,appimage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.args }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libdbus-1-dev libssl-dev
+
+      - run: npm ci
+
+      - name: Export optional secrets
+        shell: bash
+        env:
+          S_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          S_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          S_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          S_APPLE_ID: ${{ secrets.APPLE_ID }}
+          S_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          S_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          S_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          S_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          S_TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+        run: |
+          export_if_set() {
+            local value
+            value="$(printenv "S_$1" || true)"
+            if [ -n "$value" ]; then
+              {
+                echo "$1<<EOF_$1"
+                echo "$value"
+                echo "EOF_$1"
+              } >> "$GITHUB_ENV"
+            fi
+          }
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              export_if_set "$name"
+            done
+          fi
+          for name in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            export_if_set "$name"
+          done
+          if [ -n "$S_TAURI_UPDATER_PUBKEY" ] && [ -n "$S_TAURI_SIGNING_PRIVATE_KEY" ]; then
+            node -e '
+              const overlay = {
+                bundle: { createUpdaterArtifacts: true },
+                plugins: {
+                  updater: {
+                    pubkey: process.env.S_TAURI_UPDATER_PUBKEY,
+                    endpoints: ["https://github.com/lk321/tabula/releases/latest/download/latest.json"],
+                  },
+                },
+              };
+              require("fs").writeFileSync("updater.overlay.json", JSON.stringify(overlay));
+            '
+            echo "UPDATER_ARGS=--config updater.overlay.json" >> "$GITHUB_ENV"
+          fi
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v__VERSION__-{0}', github.run_number) }}
+          releaseName: Tabula ${{ github.ref_type == 'tag' && github.ref_name || '__VERSION__' }}
+          releaseBody: See the assets below to download and install Tabula.
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }} ${{ env.UPDATER_ARGS }}

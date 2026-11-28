@@ -8,6 +8,7 @@ import {
   type TabsState,
   type WorkspaceTab,
 } from "@/features/workspace/tabs";
+import { checkForUpdates } from "@/features/updates/checkForUpdates";
 import type { ConnectionConfig } from "@/types/ipc";
 
 import { getEditorHandle, type EditorHandle } from "./editorHandles";
@@ -16,7 +17,7 @@ import { isMac } from "./platform";
 import { formatShortcut, shortcutKeys, type Shortcut } from "./shortcut";
 import { runUiAction } from "./uiActions";
 
-export type MenuId = "file" | "view" | "query" | "window";
+export type MenuId = "app" | "file" | "view" | "query" | "window";
 
 export interface MenuPlacement {
   submenu: MenuId;
@@ -98,6 +99,16 @@ const goToTabCommands: Command[] = Array.from({ length: 9 }, (_, index) => ({
 }));
 
 export const staticCommands: Command[] = [
+  {
+    id: "app.checkForUpdates",
+    title: "Check for Updates…",
+    group: "App",
+    menu: { submenu: "app", order: 10 },
+    enabled: always,
+    run: () => {
+      void checkForUpdates({ silent: false });
+    },
+  },
   {
     id: "file.newQuery",
     title: "New Query",

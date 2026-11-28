@@ -7,6 +7,7 @@ import { ConnectionDialog } from "@/features/connections/ConnectionDialog";
 import { Sidebar } from "@/features/explorer/Sidebar";
 import { CommandPalette } from "@/features/search/CommandPalette";
 import { initialPaletteState, paletteReducer } from "@/features/search/paletteState";
+import { useStartupUpdateCheck } from "@/features/updates/useStartupUpdateCheck";
 import { SessionGate } from "@/features/session/SessionGate";
 import { Workspace } from "@/features/workspace/Workspace";
 import type { ConnectionConfig } from "@/types/ipc";
@@ -20,6 +21,7 @@ export default function App() {
   const [dialog, setDialog] = useState<DialogState>({ open: false, connection: null });
   const [palette, dispatchPalette] = useReducer(paletteReducer, initialPaletteState);
   const sidebarRef = useSidebarPanel();
+  useStartupUpdateCheck();
 
   function openConnectionDialog(connection: ConnectionConfig | null) {
     setDialog({ open: true, connection });

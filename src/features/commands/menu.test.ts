@@ -49,6 +49,17 @@ describe("menuSpec", () => {
     expect(predefinedItems(byId("window").entries)).toEqual(["Minimize", "Fullscreen"]);
   });
 
+  it("places check for updates in the app menu after about", () => {
+    const entries = byId("app").entries;
+    expect(entries[0]).toEqual({ kind: "predefined", item: "About" });
+    expect(entries[1]).toEqual({
+      kind: "command",
+      id: "app.checkForUpdates",
+      text: "Check for Updates…",
+      accelerator: null,
+    });
+  });
+
   it("places commands in order with accelerators", () => {
     expect(commandIds(byId("file").entries)).toEqual([
       "file.newQuery",
