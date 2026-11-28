@@ -17,3 +17,11 @@ export function useConnection(connectionId: string) {
     select: (connections) => connections.find((c) => c.id === connectionId) ?? null,
   });
 }
+
+export function useCapabilities(connectionId: string) {
+  return useQuery({
+    queryKey: queryKeys.capabilities(connectionId),
+    queryFn: () => ipc.getCapabilities(connectionId),
+    staleTime: Infinity,
+  });
+}

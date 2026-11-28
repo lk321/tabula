@@ -1,0 +1,101 @@
+export const DB_METHODS = [
+  "getCollection",
+  "getCollectionNames",
+  "runCommand",
+  "dropDatabase",
+] as const;
+
+export const COLLECTION_METHODS = [
+  "find",
+  "findOne",
+  "aggregate",
+  "count",
+  "countDocuments",
+  "estimatedDocumentCount",
+  "distinct",
+  "insertOne",
+  "insertMany",
+  "updateOne",
+  "updateMany",
+  "replaceOne",
+  "deleteOne",
+  "deleteMany",
+  "drop",
+  "createIndex",
+  "dropIndex",
+  "dropIndexes",
+  "getIndexes",
+] as const;
+
+export const CURSOR_METHODS = ["sort", "limit", "skip", "count", "toArray", "pretty"] as const;
+
+export const QUERY_OPERATORS = [
+  "$eq",
+  "$ne",
+  "$gt",
+  "$gte",
+  "$lt",
+  "$lte",
+  "$in",
+  "$nin",
+  "$and",
+  "$or",
+  "$nor",
+  "$not",
+  "$exists",
+  "$type",
+  "$regex",
+  "$options",
+  "$expr",
+  "$all",
+  "$elemMatch",
+  "$size",
+  "$mod",
+  "$text",
+  "$search",
+] as const;
+
+export const UPDATE_OPERATORS = [
+  "$set",
+  "$unset",
+  "$inc",
+  "$mul",
+  "$min",
+  "$max",
+  "$rename",
+  "$push",
+  "$pull",
+  "$pop",
+  "$addToSet",
+  "$setOnInsert",
+  "$currentDate",
+] as const;
+
+export const AGGREGATION_OPERATORS = [
+  "$match",
+  "$group",
+  "$project",
+  "$sort",
+  "$limit",
+  "$skip",
+  "$lookup",
+  "$unwind",
+  "$count",
+  "$addFields",
+  "$sum",
+  "$avg",
+  "$first",
+  "$last",
+  "$facet",
+  "$out",
+  "$merge",
+  "$sample",
+  "$sortByCount",
+  "$replaceRoot",
+] as const;
+
+export const ALL_OPERATORS: readonly string[] = [
+  ...QUERY_OPERATORS,
+  ...UPDATE_OPERATORS,
+  ...AGGREGATION_OPERATORS,
+];

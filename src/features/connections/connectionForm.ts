@@ -14,6 +14,7 @@ export const DEFAULT_PORTS: Record<Engine, number> = {
   mssql: 1433,
   postgres: 5432,
   sqlite: 0,
+  mongo: 27017,
 };
 
 export const ENGINE_OPTIONS: { value: Engine; label: string }[] = [
@@ -21,6 +22,7 @@ export const ENGINE_OPTIONS: { value: Engine; label: string }[] = [
   { value: "mssql", label: "SQL Server" },
   { value: "postgres", label: "PostgreSQL" },
   { value: "sqlite", label: "SQLite" },
+  { value: "mongo", label: "MongoDB" },
 ];
 
 export const SSL_OPTIONS: { value: SslMode; label: string }[] = [
@@ -47,6 +49,14 @@ export function isSshAuth(value: string): value is SshAuth {
   return value === "password" || value === "key" || value === "agent";
 }
 
+export type MongoMode = "string" | "fields";
+
+export function isMongoMode(value: string): value is MongoMode {
+  return value === "string" || value === "fields";
+}
+
+export const SSH_NEEDS_FIELDS = "SSH tunnels need the Fields mode (host and port)";
+
 export interface ConnectionFormState {
   name: string;
   engine: Engine;
@@ -57,6 +67,11 @@ export interface ConnectionFormState {
   clearPassword: boolean;
   database: string;
   filePath: string;
+  mongoMode: MongoMode;
+  connectionString: string;
+  authSource: string;
+  replicaSet: string;
+  directConnection: boolean;
   sslMode: SslMode;
   trustServerCertificate: boolean;
   production: boolean;
@@ -81,6 +96,9 @@ export type FormTextField =
   | "password"
   | "database"
   | "filePath"
+  | "connectionString"
+  | "authSource"
+  | "replicaSet"
   | "sshHost"
   | "sshPort"
   | "sshUsername"
@@ -96,6 +114,8 @@ export type ConnectionFormAction =
   | { type: "setSshEnabled"; value: boolean }
   | { type: "setSshAuth"; auth: SshAuth }
   | { type: "setEngine"; engine: Engine }
+  | { type: "setMongoMode"; mode: MongoMode }
+  | { type: "setDirectConnection"; value: boolean }
   | { type: "setSslMode"; sslMode: SslMode }
   | { type: "setTrustCertificate"; value: boolean }
   | { type: "setClearPassword"; value: boolean }
@@ -113,6 +133,11 @@ export function initialFormState(connection: ConnectionConfig | null): Connectio
       clearPassword: false,
       database: "",
       filePath: "",
+      mongoMode: "string",
+      connectionString: "",
+      authSource: "",
+      replicaSet: "",
+      directConnection: false,
       sslMode: "preferred",
       trustServerCertificate: false,
       production: false,
@@ -139,6 +164,11 @@ export function initialFormState(connection: ConnectionConfig | null): Connectio
     clearPassword: false,
     database: connection.database ?? "",
     filePath: connection.filePath ?? "",
+    mongoMode: connection.connectionString ? "string" : "fields",
+    connectionString: connection.connectionString ?? "",
+    authSource: connection.authSource ?? "",
+    replicaSet: connection.replicaSet ?? "",
+    directConnection: connection.directConnection ?? false,
     sslMode: connection.sslMode,
     trustServerCertificate: connection.trustServerCertificate,
     production: connection.production,
@@ -171,6 +201,10 @@ export function connectionFormReducer(
         port: portIsDefault ? String(DEFAULT_PORTS[action.engine]) : state.port,
       };
     }
+    case "setMongoMode":
+      return { ...state, mongoMode: action.mode };
+    case "setDirectConnection":
+      return { ...state, directConnection: action.value };
     case "setSslMode":
       return { ...state, sslMode: action.sslMode };
     case "setTrustCertificate":
@@ -195,11 +229,28 @@ export function connectionFormReducer(
 export function validateForm(state: ConnectionFormState): string | null {
   if (!state.name.trim()) return "Name is required";
   if (state.engine === "sqlite") return state.filePath.trim() ? null : "Database file is required";
+  if (state.engine === "mongo")
+    return validateMongo(state) ?? validateSsh(state) ?? validateSsl(state);
   if (!state.host.trim()) return "Host is required";
   if (!state.username.trim()) return "Username is required";
   const port = Number(state.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return "Port must be 1-65535";
   return validateSsh(state) ?? validateSsl(state);
+}
+
+function validateMongo(state: ConnectionFormState): string | null {
+  if (state.mongoMode === "string") {
+    const uri = state.connectionString.trim();
+    if (!uri) return "Connection string is required";
+    if (!uri.startsWith("mongodb://") && !uri.startsWith("mongodb+srv://"))
+      return "Connection string must start with mongodb:// or mongodb+srv://";
+    if (state.sshEnabled) return SSH_NEEDS_FIELDS;
+    return null;
+  }
+  if (!state.host.trim()) return "Host is required";
+  const port = Number(state.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return "Port must be 1-65535";
+  return null;
 }
 
 function validateSsh(state: ConnectionFormState): string | null {
@@ -214,6 +265,7 @@ function validateSsh(state: ConnectionFormState): string | null {
 }
 
 function validateSsl(state: ConnectionFormState): string | null {
+  if (state.engine === "mongo") return null;
   const hasCert = state.certPath.trim() !== "";
   const hasKey = state.keyPath.trim() !== "";
   return hasCert === hasKey ? null : "Client certificate and key must be set together";
@@ -236,10 +288,11 @@ export function sshConfigOf(state: ConnectionFormState): SshConfig | null {
 }
 
 export function sslFilesOf(state: ConnectionFormState): SslFiles | null {
+  const certPath = nonEmpty(state.certPath);
   const files = {
     caPath: nonEmpty(state.caPath),
-    certPath: nonEmpty(state.certPath),
-    keyPath: nonEmpty(state.keyPath),
+    certPath,
+    keyPath: state.engine === "mongo" ? certPath : nonEmpty(state.keyPath),
   };
   return files.caPath === null && files.certPath === null && files.keyPath === null ? null : files;
 }
@@ -281,13 +334,15 @@ export function toConnectionInput(
     };
   }
   const database = state.database.trim();
+  const mongo = state.engine === "mongo" ? mongoFieldsOf(state) : null;
   return {
     id: connection?.id ?? crypto.randomUUID(),
     name: state.name.trim(),
     engine: state.engine,
-    host: state.host.trim(),
-    port: Number(state.port),
-    username: state.username.trim(),
+    host: mongo?.host ?? state.host.trim(),
+    port: mongo?.port ?? Number(state.port),
+    username: mongo?.username ?? state.username.trim(),
+    ...mongo?.extra,
     database: database === "" ? null : database,
     sslMode: state.sslMode,
     trustServerCertificate: state.trustServerCertificate,
@@ -298,6 +353,43 @@ export function toConnectionInput(
     ssl: sslFilesOf(state),
     color: state.color,
     sshSecret: sshSecretValue(state, connection !== null),
+  };
+}
+
+interface MongoFields {
+  host: string;
+  port: number;
+  username: string;
+  extra: Pick<
+    ConnectionConfig,
+    "connectionString" | "authSource" | "replicaSet" | "directConnection"
+  >;
+}
+
+function mongoFieldsOf(state: ConnectionFormState): MongoFields {
+  if (state.mongoMode === "string") {
+    return {
+      host: "",
+      port: DEFAULT_PORTS.mongo,
+      username: "",
+      extra: {
+        connectionString: state.connectionString.trim(),
+        authSource: null,
+        replicaSet: null,
+        directConnection: false,
+      },
+    };
+  }
+  return {
+    host: state.host.trim(),
+    port: Number(state.port),
+    username: state.username.trim(),
+    extra: {
+      connectionString: null,
+      authSource: nonEmpty(state.authSource),
+      replicaSet: nonEmpty(state.replicaSet),
+      directConnection: state.directConnection,
+    },
   };
 }
 

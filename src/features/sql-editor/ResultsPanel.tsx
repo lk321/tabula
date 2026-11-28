@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ExportMenu } from "@/features/export/ExportMenu";
-import { ResultGrid } from "@/features/result-grid/ResultGrid";
+import { ResultViewer } from "@/features/result-grid/ResultViewer";
 import type { QueryOutcome, ResultSet } from "@/types/ipc";
 
 import type { RunState, Settled } from "./runMachine";
@@ -118,7 +118,7 @@ function ResultTabs({ outcome, connectionId }: { outcome: QueryOutcome; connecti
           className="min-h-0"
         >
           {result.columns.length > 0 ? (
-            <ResultGrid result={result} />
+            <ResultViewer result={result} />
           ) : (
             <div className="text-muted-foreground p-3 text-xs">
               {`${String(result.rowsAffected ?? 0)} rows affected`}

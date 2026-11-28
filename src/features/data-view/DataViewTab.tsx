@@ -4,20 +4,39 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { ExportMenu } from "@/features/export/ExportMenu";
-import { ResultGrid } from "@/features/result-grid/ResultGrid";
+import { ResultViewer } from "@/features/result-grid/ResultViewer";
 import { objectLabel, type DataViewTabState } from "@/features/workspace/tabs";
 import { errorMessage, ipc, queryKeys } from "@/lib/ipc";
+import { useCapabilities } from "@/lib/queries";
+
+import { FilterBar } from "./FilterBar";
+import { buildSpec, EMPTY_FILTER, type FilterBarValues } from "./filterSpec";
 
 const PAGE_SIZE = 500;
 
 export function DataViewTab({ tab }: { tab: DataViewTabState }) {
   const [offset, setOffset] = useState(0);
+  const [applied, setApplied] = useState<FilterBarValues>(EMPTY_FILTER);
+  const capabilities = useCapabilities(tab.connectionId);
+  const filterBar = capabilities.data?.filterBar ?? false;
   const page = { offset, limit: PAGE_SIZE };
+  const spec = buildSpec(applied);
   const { data, error, isPending, isFetching, refetch } = useQuery({
-    queryKey: queryKeys.rows(tab.connectionId, tab.object, page),
-    queryFn: () => ipc.fetchRows(tab.connectionId, tab.object, page),
+    queryKey: filterBar
+      ? queryKeys.documents(tab.connectionId, tab.object, spec, page)
+      : queryKeys.rows(tab.connectionId, tab.object, page),
+    queryFn: () =>
+      filterBar
+        ? ipc.fetchDocuments(tab.connectionId, tab.object, spec, page)
+        : ipc.fetchRows(tab.connectionId, tab.object, page),
     placeholderData: keepPreviousData,
+    enabled: !capabilities.isPending,
   });
+
+  function applyFilter(values: FilterBarValues) {
+    setOffset(0);
+    setApplied(values);
+  }
 
   const rowCount = data?.rows.length ?? 0;
   const pageNumber = Math.floor(offset / PAGE_SIZE) + 1;
@@ -79,6 +98,13 @@ export function DataViewTab({ tab }: { tab: DataViewTabState }) {
           </Button>
         </div>
       </div>
+      {filterBar && (
+        <FilterBar
+          applied={applied}
+          onApply={applyFilter}
+          error={error ? errorMessage(error) : null}
+        />
+      )}
       <div className="min-h-0 flex-1">
         {isPending && (
           <div className="text-muted-foreground flex items-center gap-2 p-3 text-xs">
@@ -86,7 +112,7 @@ export function DataViewTab({ tab }: { tab: DataViewTabState }) {
             Loading rows...
           </div>
         )}
-        {error && !data && (
+        {error && !data && !filterBar && (
           <div
             role="alert"
             className="border-destructive/40 bg-destructive/10 text-destructive m-2 rounded-md border p-3 font-mono text-xs whitespace-pre-wrap"
@@ -94,7 +120,7 @@ export function DataViewTab({ tab }: { tab: DataViewTabState }) {
             {errorMessage(error)}
           </div>
         )}
-        {data && data.columns.length > 0 && <ResultGrid result={data} rowOffset={offset} />}
+        {data && data.columns.length > 0 && <ResultViewer result={data} rowOffset={offset} />}
         {data?.columns.length === 0 && (
           <div className="text-muted-foreground p-3 text-xs">No columns to display.</div>
         )}

@@ -1,4 +1,4 @@
-export type Engine = "mysql" | "mssql" | "postgres" | "sqlite";
+export type Engine = "mysql" | "mssql" | "postgres" | "sqlite" | "mongo";
 
 export type SslMode = "disabled" | "preferred" | "required";
 

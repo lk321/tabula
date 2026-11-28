@@ -1,4 +1,4 @@
-import { StandardSQL, sql } from "@codemirror/lang-sql";
+import { sql } from "@codemirror/lang-sql";
 import CodeMirror from "@uiw/react-codemirror";
 import { Copy } from "lucide-react";
 import { toast } from "sonner";
@@ -7,12 +7,12 @@ import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/ipc";
 import { useConnection } from "@/lib/queries";
 
-import { DIALECTS } from "@/features/sql-editor/dialects";
+import { dialectFor } from "@/features/sql-editor/dialects";
 import { Section } from "./Section";
 
 export function DdlSection({ connectionId, ddl }: { connectionId: string; ddl: string }) {
   const engine = useConnection(connectionId).data?.engine;
-  const dialect = engine ? DIALECTS[engine] : StandardSQL;
+  const dialect = dialectFor(engine);
 
   function copy() {
     navigator.clipboard

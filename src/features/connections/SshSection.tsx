@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/select";
 
 import {
+  SSH_NEEDS_FIELDS,
   isSshAuth,
   SSH_AUTH_OPTIONS,
   type ConnectionFormAction,
@@ -73,6 +74,9 @@ export function SshSection({ form, dispatch, editing }: SshSectionProps) {
           Connect through an SSH tunnel
         </Label>
       </div>
+      {form.sshEnabled && form.engine === "mongo" && form.mongoMode === "string" && (
+        <p className="text-destructive text-xs">{SSH_NEEDS_FIELDS}</p>
+      )}
       {form.sshEnabled && (
         <>
           <div className="grid grid-cols-[1fr_6rem] gap-2">

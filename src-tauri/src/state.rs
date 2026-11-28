@@ -107,6 +107,11 @@ impl AppState {
         else {
             return Ok(None);
         };
+        if config.host.trim().is_empty() {
+            return Err(AppError::connection(
+                "SSH tunnels need a target host and port; use the Fields mode",
+            ));
+        }
         if config.host.contains('\\') {
             return Err(AppError::connection(
                 "SSH tunnels do not support named SQL Server instances; use host and port",

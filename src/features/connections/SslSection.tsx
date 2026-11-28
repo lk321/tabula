@@ -19,7 +19,17 @@ export function SslSection({ form, dispatch }: SslSectionProps) {
           dispatch({ type: "set", field: "caPath", value });
         }}
       />
-      {form.engine !== "mssql" && (
+      {form.engine === "mongo" && (
+        <FilePicker
+          id="conn-ssl-cert"
+          label="Client certificate and key (single PEM)"
+          value={form.certPath}
+          onChange={(value) => {
+            dispatch({ type: "set", field: "certPath", value });
+          }}
+        />
+      )}
+      {form.engine !== "mssql" && form.engine !== "mongo" && (
         <>
           <FilePicker
             id="conn-ssl-cert"
@@ -42,6 +52,8 @@ export function SslSection({ form, dispatch }: SslSectionProps) {
       <p className="text-muted-foreground text-xs">
         Files are used when SSL mode is Preferred or Required.
         {form.engine === "mssql" && " SQL Server supports a CA certificate only."}
+        {form.engine === "mongo" &&
+          " MongoDB needs the client certificate and key in one PEM file."}
       </p>
     </div>
   );

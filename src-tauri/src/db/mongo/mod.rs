@@ -4,6 +4,7 @@ mod guard;
 mod metadata;
 pub mod shell;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -53,12 +54,51 @@ fn field_options(config: &ConnectionConfig) -> ClientOptions {
     }
     options.repl_set_name.clone_from(&config.replica_set);
     options.direct_connection = config.direct_connection.then_some(true);
-    if config.ssl_mode == SslMode::Required {
-        let mut tls = TlsOptions::default();
-        tls.allow_invalid_certificates = config.trust_server_certificate.then_some(true);
-        options.tls = Some(Tls::Enabled(tls));
-    }
     options
+}
+
+fn tls_options(config: &ConnectionConfig) -> AppResult<Option<TlsOptions>> {
+    let files = config.ssl.as_ref();
+    let has_files = files.is_some_and(|f| f.ca_path.is_some() || f.cert_path.is_some());
+    if config.ssl_mode != SslMode::Required && !has_files {
+        return Ok(None);
+    }
+    let mut tls = TlsOptions::default();
+    tls.allow_invalid_certificates = config.trust_server_certificate.then_some(true);
+    if let Some(files) = files {
+        tls.ca_file_path = files.ca_path.as_ref().map(PathBuf::from);
+        if let Some(cert) = &files.cert_path {
+            if files.key_path.as_ref().is_some_and(|key| key != cert) {
+                return Err(AppError::connection(
+                    "MongoDB needs the client certificate and its private key in one PEM file",
+                ));
+            }
+            tls.cert_key_file_path = Some(PathBuf::from(cert));
+        }
+    }
+    Ok(Some(tls))
+}
+
+fn route_through_tunnel(
+    options: &mut ClientOptions,
+    uri: Option<&str>,
+    local_port: Option<u16>,
+) -> AppResult<()> {
+    let Some(port) = local_port else {
+        return Ok(());
+    };
+    if uri.is_some_and(|uri| uri.starts_with("mongodb+srv://")) {
+        return Err(AppError::connection(
+            "mongodb+srv:// connection strings cannot be used over an SSH tunnel",
+        ));
+    }
+    options.hosts = vec![ServerAddress::Tcp {
+        host: "127.0.0.1".to_owned(),
+        port: Some(port),
+    }];
+    options.repl_set_name = None;
+    options.direct_connection = Some(true);
+    Ok(())
 }
 
 async fn uri_options(uri: &str, config: &ConnectionConfig) -> AppResult<ClientOptions> {
@@ -88,10 +128,19 @@ fn credential_missing_source(options: &ClientOptions) -> bool {
 }
 
 async fn connect(config: &ConnectionConfig) -> AppResult<Connected> {
-    let mut options = match config.connection_string.as_deref().map(str::trim) {
-        Some(uri) if !uri.is_empty() => uri_options(uri, config).await?,
-        _ => field_options(config),
+    let uri = config
+        .connection_string
+        .as_deref()
+        .map(str::trim)
+        .filter(|uri| !uri.is_empty());
+    let mut options = match uri {
+        Some(uri) => uri_options(uri, config).await?,
+        None => field_options(config),
     };
+    if let Some(tls) = tls_options(config)? {
+        options.tls = Some(Tls::Enabled(tls));
+    }
+    route_through_tunnel(&mut options, uri, config.local_port)?;
     options.app_name = Some("Tabula".to_owned());
     options.server_selection_timeout = Some(TIMEOUT);
     options.connect_timeout = Some(TIMEOUT);
@@ -279,5 +328,85 @@ impl DatabaseDriver for MongoDriver {
         if let Some(connection) = self.connected.get() {
             let _ = tokio::time::timeout(KILL_TIMEOUT, connection.client.clone().shutdown()).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tunnel_tests {
+    use super::*;
+
+    fn config(extra: &serde_json::Value) -> ConnectionConfig {
+        let mut base = serde_json::json!({
+            "id": "m", "name": "m", "engine": "mongo", "host": "db.internal", "port": 27017,
+            "username": "", "database": null, "sslMode": "disabled", "trustServerCertificate": false
+        });
+        if let (Some(target), Some(source)) = (base.as_object_mut(), extra.as_object()) {
+            for (key, value) in source {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+        serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn tunnel_rewrites_hosts_and_forces_direct_connection() {
+        let cfg = config(&serde_json::json!({ "replicaSet": "rs0" }));
+        let mut options = field_options(&cfg);
+        route_through_tunnel(&mut options, None, Some(40123)).unwrap();
+        assert_eq!(
+            options.hosts,
+            vec![ServerAddress::Tcp {
+                host: "127.0.0.1".to_owned(),
+                port: Some(40123)
+            }]
+        );
+        assert_eq!(options.direct_connection, Some(true));
+        assert!(options.repl_set_name.is_none());
+    }
+
+    #[test]
+    fn no_tunnel_keeps_hosts() {
+        let cfg = config(&serde_json::json!({}));
+        let mut options = field_options(&cfg);
+        route_through_tunnel(&mut options, None, None).unwrap();
+        assert_eq!(
+            options.hosts,
+            vec![ServerAddress::Tcp {
+                host: "db.internal".to_owned(),
+                port: Some(27017)
+            }]
+        );
+    }
+
+    #[test]
+    fn srv_uri_is_rejected_over_tunnel() {
+        let cfg = config(&serde_json::json!({}));
+        let mut options = field_options(&cfg);
+        let result =
+            route_through_tunnel(&mut options, Some("mongodb+srv://x.example.com"), Some(1));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn tls_follows_ssl_mode_and_files() {
+        assert!(
+            tls_options(&config(&serde_json::json!({})))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            tls_options(&config(&serde_json::json!({ "sslMode": "required" })))
+                .unwrap()
+                .is_some()
+        );
+        let with_files = config(
+            &serde_json::json!({ "ssl": { "caPath": "/ca.pem", "certPath": "/client.pem" } }),
+        );
+        let tls = tls_options(&with_files).unwrap().unwrap();
+        assert_eq!(tls.ca_file_path, Some(PathBuf::from("/ca.pem")));
+        assert_eq!(tls.cert_key_file_path, Some(PathBuf::from("/client.pem")));
+        let split =
+            config(&serde_json::json!({ "ssl": { "certPath": "/c.pem", "keyPath": "/k.pem" } }));
+        assert!(tls_options(&split).is_err());
     }
 }

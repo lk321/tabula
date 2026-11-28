@@ -62,6 +62,7 @@ fn connection(engine: Engine, auth: SshAuth) -> Option<ConnectionConfig> {
     let (variable, host, port) = match engine {
         Engine::Mysql => ("TABULA_MYSQL_URL", "mysql", 3306),
         Engine::Postgres => ("TABULA_PG_URL", "postgres", 5432),
+        Engine::Mongo => return mongo_connection(auth),
         _ => return None,
     };
     let creds = credentials(variable)?;
@@ -99,6 +100,25 @@ fn state(dir: &Path) -> AppState {
         KnownHosts::new(dir.to_path_buf()),
         "tabula-ssh-test".to_owned(),
     )
+}
+
+fn mongo_connection(auth: SshAuth) -> Option<ConnectionConfig> {
+    let url = std::env::var("TABULA_MONGO_URL").ok()?;
+    let rest = url.split_once("://")?.1;
+    let (credentials, _) = rest.rsplit_once('@')?;
+    let (username, password) = credentials.split_once(':')?;
+    let host = std::env::var("TABULA_MONGO_SSH_HOST").unwrap_or_else(|_| "mongo".to_owned());
+    let mut config = connection(Engine::Postgres, auth)?;
+    "ssh-mongo".clone_into(&mut config.id);
+    "ssh mongo".clone_into(&mut config.name);
+    config.engine = Engine::Mongo;
+    config.host = host;
+    config.port = 27017;
+    username.clone_into(&mut config.username);
+    config.password = Some(password.to_owned());
+    config.database = None;
+    config.auth_source = Some("admin".to_owned());
+    Some(config)
 }
 
 async fn trusted_state(dir: &Path) -> AppState {
@@ -299,4 +319,13 @@ async fn evict_closes_the_tunnel() {
     state.evict(&id).await;
     assert!(!accepts(port).await);
     assert!(state.local_port(&id).await.is_none());
+}
+
+#[tokio::test]
+async fn mongo_through_tunnel_with_key() {
+    if !enabled() || mongo_connection(SshAuth::Key).is_none() {
+        return;
+    }
+    let _guard = serial().await;
+    round_trip(Engine::Mongo, SshAuth::Key).await;
 }

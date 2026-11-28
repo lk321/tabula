@@ -18,6 +18,7 @@ import {
 } from "./connectionForm";
 import { Field } from "./Field";
 import { FileSection } from "./FileSection";
+import { MongoFields } from "./MongoFields";
 import { SecuritySection } from "./SecuritySection";
 import { ServerFields } from "./ServerFields";
 
@@ -58,9 +59,9 @@ export function GeneralTab({ form, dispatch, editing }: GeneralTabProps) {
           </SelectContent>
         </Select>
       </Field>
-      {form.engine === "sqlite" ? (
-        <FileSection form={form} dispatch={dispatch} />
-      ) : (
+      {form.engine === "sqlite" && <FileSection form={form} dispatch={dispatch} />}
+      {form.engine === "mongo" && <MongoFields form={form} dispatch={dispatch} editing={editing} />}
+      {form.engine !== "sqlite" && form.engine !== "mongo" && (
         <ServerFields form={form} dispatch={dispatch} editing={editing} />
       )}
       <div className="grid gap-1">

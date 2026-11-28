@@ -131,6 +131,17 @@ export const queryKeys = {
     ["connection", connectionId, "columns", object.database, object.schema, object.name] as const,
   structure: (connectionId: string, object: ObjectRef) =>
     ["connection", connectionId, "structure", object.database, object.schema, object.name] as const,
+  documents: (connectionId: string, object: ObjectRef, spec: DocumentQuery, page: Page) =>
+    [
+      "connection",
+      connectionId,
+      "documents",
+      object.database,
+      object.schema,
+      object.name,
+      spec,
+      page,
+    ] as const,
   search: (connectionId: string, term: string) =>
     ["connection", connectionId, "search", term] as const,
   rows: (connectionId: string, object: ObjectRef, page: Page) =>

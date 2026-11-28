@@ -1,4 +1,3 @@
-import { StandardSQL } from "@codemirror/lang-sql";
 import { useQueryClient } from "@tanstack/react-query";
 import CodeMirror, { EditorView, Prec, keymap } from "@uiw/react-codemirror";
 import { useMemo, useRef, useState } from "react";
@@ -14,27 +13,24 @@ import {
 } from "@/features/session/sessionStore";
 import { useSavedQueryActions } from "@/features/saved-queries/useSavedQueryActions";
 import { isDirty, useTabs, type SqlEditorTabState } from "@/features/workspace/tabs";
-import { ipc, queryKeys } from "@/lib/ipc";
-import { useConnection } from "@/lib/queries";
-import type { ObjectRef } from "@/types/ipc";
+import { useCapabilities, useConnection } from "@/lib/queries";
 
-import { sqlLanguage } from "./completion/sqlLanguage";
-import { DIALECTS } from "./dialects";
+import { buildEditorLanguage } from "./editorLanguage";
 import { EditorToolbar } from "./EditorToolbar";
 import { GuardDialog } from "./GuardDialog";
 import { ResultsPanel } from "./ResultsPanel";
-import { statementHighlight } from "./statementHighlight";
-import { statementAt } from "./statements";
+import type { StatementLocator } from "./statementHighlight";
 import { useRunQuery } from "./useRunQuery";
 
-function sqlToRun(view: EditorView): string {
+function sqlToRun(view: EditorView, locate: StatementLocator): string {
   const { from, to } = view.state.selection.main;
   if (from !== to) return view.state.sliceDoc(from, to);
-  return statementAt(view.state.doc.toString(), from)?.text ?? "";
+  return locate(view.state.doc.toString(), from)?.text ?? "";
 }
 
 export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
   const connection = useConnection(tab.connectionId);
+  const capabilities = useCapabilities(tab.connectionId);
   const [text, setText] = useState(() => getEditorText(tab.id) ?? tab.initialSql);
   const { dispatch } = useTabs();
   const [historyOpen, setHistoryOpenState] = useState(() => isHistoryOpen(tab.id));
@@ -46,29 +42,23 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
   const connectionId = tab.connectionId;
   const database = tab.database ?? connection.data?.database ?? null;
 
+  const queryLanguage = capabilities.data?.queryLanguage ?? "sql";
+  const editorLanguage = useMemo(
+    () =>
+      buildEditorLanguage({ language: queryLanguage, engine, database, connectionId, queryClient }),
+    [queryLanguage, engine, database, connectionId, queryClient],
+  );
+  const { locate } = editorLanguage;
+
   const extensions = useMemo(
     () => [
-      sqlLanguage({
-        dialect: engine ? DIALECTS[engine] : StandardSQL,
-        database,
-        loadTables: (name: string) =>
-          queryClient.query({
-            queryKey: queryKeys.tables(connectionId, name),
-            queryFn: () => ipc.getTables(connectionId, name),
-          }),
-        loadColumns: (object: ObjectRef) =>
-          queryClient.query({
-            queryKey: queryKeys.columns(connectionId, object),
-            queryFn: () => ipc.getColumns(connectionId, object),
-          }),
-      }),
-      statementHighlight,
+      editorLanguage.extensions,
       Prec.highest(
         keymap.of([
           {
             key: "Mod-Enter",
             run: (view) => {
-              void request(sqlToRun(view));
+              void request(sqlToRun(view, locate));
               return true;
             },
           },
@@ -89,11 +79,11 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
         ]),
       ),
     ],
-    [engine, database, connectionId, queryClient, request, stop],
+    [editorLanguage, locate, request, stop],
   );
 
   function onRunClick() {
-    if (viewRef.current) void request(sqlToRun(viewRef.current));
+    if (viewRef.current) void request(sqlToRun(viewRef.current, locate));
   }
 
   function onRunAllClick() {
