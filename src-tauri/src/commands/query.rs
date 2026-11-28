@@ -3,6 +3,7 @@ use std::time::Instant;
 use tauri::State;
 
 use crate::db::driver::DatabaseDriver;
+use crate::db::rowquery::RowQuery;
 use crate::db::types::{
     Capabilities, DocumentQuery, GuardWarning, ObjectRef, Page, QueryOptions, QueryOutcome,
     ResultSet,
@@ -13,6 +14,7 @@ use crate::state::AppState;
 
 const MAX_ROWS_CAP: usize = 100_000;
 const PAGE_LIMIT_CAP: u32 = 10_000;
+const COUNT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 pub fn validate_query(sql: &str, mut options: QueryOptions) -> AppResult<QueryOptions> {
     if sql.trim().is_empty() {
@@ -147,13 +149,29 @@ pub async fn fetch_rows(
     connection_id: String,
     object: ObjectRef,
     page: Page,
+    query: Option<RowQuery>,
 ) -> AppResult<ResultSet> {
     let page = clamp_page(page);
+    let query = query.unwrap_or_default();
     state
         .driver(&connection_id)
         .await?
-        .fetch_rows(&object, page)
+        .fetch_rows(&object, page, &query)
         .await
+}
+
+#[tauri::command]
+pub async fn count_rows(
+    state: State<'_, AppState>,
+    connection_id: String,
+    object: ObjectRef,
+    query: Option<RowQuery>,
+) -> AppResult<u64> {
+    let query = query.unwrap_or_default();
+    let driver = state.driver(&connection_id).await?;
+    tokio::time::timeout(COUNT_TIMEOUT, driver.count_rows(&object, &query))
+        .await
+        .map_err(|_| AppError::query("counting rows timed out"))?
 }
 
 #[tauri::command]
@@ -249,7 +267,12 @@ mod tests {
             }
         }
 
-        async fn fetch_rows(&self, _object: &ObjectRef, _page: Page) -> AppResult<ResultSet> {
+        async fn fetch_rows(
+            &self,
+            _object: &ObjectRef,
+            _page: Page,
+            _query: &RowQuery,
+        ) -> AppResult<ResultSet> {
             Ok(ResultSet::affected(0))
         }
 

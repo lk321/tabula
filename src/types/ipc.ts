@@ -198,6 +198,38 @@ export interface Page {
   limit: number;
 }
 
+export type FilterOp =
+  | "eq"
+  | "ne"
+  | "lt"
+  | "le"
+  | "gt"
+  | "ge"
+  | "like"
+  | "notLike"
+  | "in"
+  | "notIn"
+  | "isNull"
+  | "isNotNull"
+  | "between";
+
+export interface RowFilter {
+  column: string;
+  op: FilterOp;
+  values: CellValue[];
+}
+
+export interface SortKey {
+  column: string;
+  descending: boolean;
+}
+
+export interface RowQuery {
+  filters: RowFilter[];
+  rawWhere: string | null;
+  sort: SortKey[];
+}
+
 export type AppErrorKind =
   | "connection"
   | "query"

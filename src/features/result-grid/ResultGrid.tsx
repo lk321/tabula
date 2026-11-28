@@ -11,7 +11,7 @@ import {
 import type { ResultSet } from "@/types/ipc";
 
 import { buildColumns, gridFeatures } from "./columns";
-import { GridHeader } from "./GridHeader";
+import { GridHeader, type SortState } from "./GridHeader";
 import { GridRow, GUTTER_WIDTH, ROW_HEIGHT } from "./GridRow";
 import { useCellSelection, type CellPosition } from "./useCellSelection";
 import { useCopy } from "./useCopy";
@@ -23,7 +23,13 @@ function cellAt(target: EventTarget): CellPosition | null {
   return { row: Number(element.dataset.row), col: Number(element.dataset.col) };
 }
 
-export function ResultGrid({ result, rowOffset = 0 }: { result: ResultSet; rowOffset?: number }) {
+interface ResultGridProps {
+  result: ResultSet;
+  rowOffset?: number;
+  sort?: SortState;
+}
+
+export function ResultGrid({ result, rowOffset = 0, sort }: ResultGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const columnDefs = useMemo(() => buildColumns(result.columns), [result.columns]);
   const table = useTable({
@@ -101,6 +107,7 @@ export function ResultGrid({ result, rowOffset = 0 }: { result: ResultSet; rowOf
             virtualColumns={virtualColumns}
             headers={headers}
             width={totalWidth}
+            sort={sort}
           />
           <div
             className="relative"

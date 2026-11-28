@@ -18,6 +18,7 @@ use tokio::sync::OnceCell;
 use self::convert::result_from_docs;
 use self::exec::Context;
 use crate::db::driver::DatabaseDriver;
+use crate::db::rowquery::RowQuery;
 use crate::db::types::{
     Capabilities, ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, DocumentQuery,
     GuardWarning, ObjectRef, Page, QueryLanguage, QueryOptions, ResultSet, ServerInfo, SslMode,
@@ -273,7 +274,12 @@ impl DatabaseDriver for MongoDriver {
         }
     }
 
-    async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet> {
+    async fn fetch_rows(
+        &self,
+        object: &ObjectRef,
+        page: Page,
+        _query: &RowQuery,
+    ) -> AppResult<ResultSet> {
         self.fetch_documents(object, &DocumentQuery::default(), page)
             .await
     }

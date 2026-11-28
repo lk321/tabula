@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use mysql_async::Opts;
 use tabula_lib::db::driver::DatabaseDriver;
 use tabula_lib::db::mysql::MySqlDriver;
+use tabula_lib::db::rowquery::{FilterOp, RowFilter, RowQuery, SortKey};
 use tabula_lib::db::types::{
     ColumnKind, ConnectionConfig, Engine, ObjectKind, ObjectRef, Page, QueryOptions, SslMode,
     TableStructure,
@@ -264,6 +265,7 @@ async fn fetch_rows_pages_with_has_more() {
                 offset: 0,
                 limit: 10,
             },
+            &RowQuery::default(),
         )
         .await
         .unwrap();
@@ -277,6 +279,7 @@ async fn fetch_rows_pages_with_has_more() {
                 offset: 20,
                 limit: 10,
             },
+            &RowQuery::default(),
         )
         .await
         .unwrap();
@@ -516,4 +519,182 @@ async fn structure_reports_columns_indexes_foreign_keys_and_ddl() {
     );
     assert_view_structure(&view.unwrap(), "tabula_struct_view");
     assert!(matches!(missing, Err(AppError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn filter_sort_page_and_count_on_a_seeded_table() {
+    let Some(fixture) = fixture() else { return };
+    let driver = MySqlDriver::new(fixture.config).unwrap();
+    let table = unique_table();
+    let opts = options(&fixture.database, 100);
+    driver
+        .execute_query(
+            &format!("CREATE TABLE `{table}` (id INT PRIMARY KEY, name VARCHAR(40), score INT, note VARCHAR(10))"),
+            &opts,
+        )
+        .await
+        .unwrap();
+    let values = (1..=30)
+        .map(|n| {
+            let note = if n % 3 == 0 {
+                "NULL".to_owned()
+            } else {
+                "'n'".to_owned()
+            };
+            format!("({n}, 'item{n}', {}, {note})", n % 5)
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    driver
+        .execute_query(&format!("INSERT INTO `{table}` VALUES {values}"), &opts)
+        .await
+        .unwrap();
+    let target = object(&fixture.database, &table);
+
+    let query = RowQuery {
+        filters: vec![
+            RowFilter {
+                column: "score".to_owned(),
+                op: FilterOp::Ge,
+                values: vec![serde_json::json!(3)],
+            },
+            RowFilter {
+                column: "note".to_owned(),
+                op: FilterOp::IsNotNull,
+                values: Vec::new(),
+            },
+        ],
+        raw_where: Some("id < 25".to_owned()),
+        sort: vec![SortKey {
+            column: "id".to_owned(),
+            descending: true,
+        }],
+    };
+    let first = driver
+        .fetch_rows(&target, page(0, 4), &query)
+        .await
+        .unwrap();
+    assert_eq!(ids(&first), vec![23, 19, 14, 13]);
+    assert!(first.has_more);
+    let second = driver
+        .fetch_rows(&target, page(4, 4), &query)
+        .await
+        .unwrap();
+    assert_eq!(ids(&second), vec![8, 4]);
+    assert!(!second.has_more);
+    assert_eq!(driver.count_rows(&target, &query).await.unwrap(), 6);
+    assert_eq!(
+        driver
+            .count_rows(&target, &RowQuery::default())
+            .await
+            .unwrap(),
+        30
+    );
+
+    check_operators(&driver, &target).await;
+    driver
+        .execute_query(&format!("DROP TABLE `{table}`"), &opts)
+        .await
+        .unwrap();
+    driver.close().await;
+}
+
+async fn check_operators(driver: &dyn DatabaseDriver, target: &ObjectRef) {
+    let membership = RowQuery {
+        filters: vec![
+            RowFilter {
+                column: "id".to_owned(),
+                op: FilterOp::In,
+                values: vec![
+                    serde_json::json!(2),
+                    serde_json::json!(4),
+                    serde_json::json!(99),
+                ],
+            },
+            RowFilter {
+                column: "name".to_owned(),
+                op: FilterOp::NotLike,
+                values: vec![serde_json::json!("item4")],
+            },
+        ],
+        ..RowQuery::default()
+    };
+    assert_eq!(driver.count_rows(target, &membership).await.unwrap(), 1);
+
+    let between = RowQuery {
+        filters: vec![RowFilter {
+            column: "id".to_owned(),
+            op: FilterOp::Between,
+            values: vec![serde_json::json!(10), serde_json::json!(12)],
+        }],
+        sort: vec![
+            SortKey {
+                column: "score".to_owned(),
+                descending: false,
+            },
+            SortKey {
+                column: "id".to_owned(),
+                descending: true,
+            },
+        ],
+        ..RowQuery::default()
+    };
+    let rows = driver
+        .fetch_rows(target, page(0, 10), &between)
+        .await
+        .unwrap();
+    assert_eq!(ids(&rows), vec![10, 11, 12]);
+
+    let quoted = RowQuery {
+        filters: vec![RowFilter {
+            column: "name".to_owned(),
+            op: FilterOp::Eq,
+            values: vec![serde_json::json!("it'em\\1")],
+        }],
+        ..RowQuery::default()
+    };
+    assert_eq!(driver.count_rows(target, &quoted).await.unwrap(), 0);
+
+    let injected = RowQuery {
+        raw_where: Some("1=1; DROP TABLE nothing".to_owned()),
+        ..RowQuery::default()
+    };
+    let error = driver
+        .fetch_rows(target, page(0, 5), &injected)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("read-only"), "{error}");
+    let unknown = RowQuery {
+        sort: vec![SortKey {
+            column: "ghost".to_owned(),
+            descending: false,
+        }],
+        ..RowQuery::default()
+    };
+    assert!(
+        driver
+            .fetch_rows(target, page(0, 5), &unknown)
+            .await
+            .is_err()
+    );
+    let unknown_filter = RowQuery {
+        filters: vec![RowFilter {
+            column: "ghost".to_owned(),
+            op: FilterOp::IsNull,
+            values: Vec::new(),
+        }],
+        ..RowQuery::default()
+    };
+    assert!(driver.count_rows(target, &unknown_filter).await.is_err());
+}
+
+fn page(offset: u64, limit: u32) -> Page {
+    Page { offset, limit }
+}
+
+fn ids(set: &tabula_lib::db::types::ResultSet) -> Vec<i64> {
+    set.rows
+        .iter()
+        .map(|row| serde_json::to_value(&row[0]).unwrap().as_i64().unwrap())
+        .collect()
 }

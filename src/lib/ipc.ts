@@ -16,6 +16,7 @@ import type {
   Page,
   QueryOptions,
   QueryOutcome,
+  RowQuery,
   ResultSet,
   SavedQuery,
   SavedQueryInput,
@@ -45,8 +46,10 @@ export const ipc = {
     invoke<TableStructure>("get_structure", { connectionId, object }),
   executeQuery: (connectionId: string, sql: string, options: QueryOptions) =>
     invoke<QueryOutcome>("execute_query", { connectionId, sql, options }),
-  fetchRows: (connectionId: string, object: ObjectRef, page: Page) =>
-    invoke<ResultSet>("fetch_rows", { connectionId, object, page }),
+  fetchRows: (connectionId: string, object: ObjectRef, page: Page, query?: RowQuery) =>
+    invoke<ResultSet>("fetch_rows", { connectionId, object, page, query }),
+  countRows: (connectionId: string, object: ObjectRef, query?: RowQuery) =>
+    invoke<number>("count_rows", { connectionId, object, query }),
   fetchDocuments: (connectionId: string, object: ObjectRef, spec: DocumentQuery, page: Page) =>
     invoke<ResultSet>("fetch_documents", { connectionId, object, spec, page }),
   getCapabilities: (connectionId: string) =>
@@ -144,7 +147,17 @@ export const queryKeys = {
     ] as const,
   search: (connectionId: string, term: string) =>
     ["connection", connectionId, "search", term] as const,
-  rows: (connectionId: string, object: ObjectRef, page: Page) =>
+  rowCount: (connectionId: string, object: ObjectRef, query: RowQuery) =>
+    [
+      "connection",
+      connectionId,
+      "rowCount",
+      object.database,
+      object.schema,
+      object.name,
+      query,
+    ] as const,
+  rows: (connectionId: string, object: ObjectRef, page: Page, query?: RowQuery) =>
     [
       "connection",
       connectionId,
@@ -154,5 +167,6 @@ export const queryKeys = {
       object.name,
       page.offset,
       page.limit,
+      query ?? null,
     ] as const,
 };

@@ -1,7 +1,8 @@
-import { useState, type KeyboardEvent } from "react";
+import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import type { BarKind } from "@/features/sql-editor/mongo-completion/barContext";
+import type { ObjectRef } from "@/types/ipc";
 
 import {
   EMPTY_FILTER,
@@ -10,8 +11,12 @@ import {
   type FilterBarField,
   type FilterBarValues,
 } from "./filterSpec";
+import { SingleLineEditor } from "./SingleLineEditor";
+import { useBarExtensions } from "./useBarExtensions";
 
 interface FilterBarProps {
+  connectionId: string;
+  object: ObjectRef;
   applied: FilterBarValues;
   onApply: (values: FilterBarValues) => void;
   error: string | null;
@@ -23,7 +28,46 @@ const INPUTS: { field: FilterBarField; label: string; placeholder: string }[] = 
   { field: "sort", label: "Sort", placeholder: "{ field: -1 }" },
 ];
 
-export function FilterBar({ applied, onApply, error }: FilterBarProps) {
+interface BarFieldProps {
+  field: FilterBarField;
+  label: string;
+  placeholder: string;
+  value: string;
+  connectionId: string;
+  object: ObjectRef;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+}
+
+function BarField({
+  field,
+  label,
+  placeholder,
+  value,
+  connectionId,
+  object,
+  onChange,
+  onSubmit,
+}: BarFieldProps) {
+  const kind: BarKind = field;
+  const extensions = useBarExtensions(kind, connectionId, object);
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
+      <span className="text-muted-foreground shrink-0">{label}</span>
+      <SingleLineEditor
+        className="min-w-0 flex-1"
+        label={label}
+        placeholder={placeholder}
+        value={value}
+        extensions={extensions}
+        onChange={onChange}
+        onSubmit={onSubmit}
+      />
+    </div>
+  );
+}
+
+export function FilterBar({ connectionId, object, applied, onApply, error }: FilterBarProps) {
   const [draft, setDraft] = useState<FilterBarValues>(applied);
   const issue = validateFilterBar(draft);
   const message = issue?.message ?? error;
@@ -37,30 +81,23 @@ export function FilterBar({ applied, onApply, error }: FilterBarProps) {
     onApply(EMPTY_FILTER);
   }
 
-  function onKeyDown(event: KeyboardEvent) {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      apply();
-    }
-  }
-
   return (
     <div className="border-border shrink-0 border-b px-2 py-1.5">
       <div className="flex items-center gap-2">
         {INPUTS.map(({ field, label, placeholder }) => (
-          <label key={field} className="flex min-w-0 flex-1 items-center gap-1.5 text-xs">
-            <span className="text-muted-foreground shrink-0">{label}</span>
-            <Input
-              aria-label={label}
-              className="h-7 font-mono text-xs"
-              placeholder={placeholder}
-              value={draft[field]}
-              onKeyDown={onKeyDown}
-              onChange={(event) => {
-                setDraft({ ...draft, [field]: event.target.value });
-              }}
-            />
-          </label>
+          <BarField
+            key={field}
+            field={field}
+            label={label}
+            placeholder={placeholder}
+            value={draft[field]}
+            connectionId={connectionId}
+            object={object}
+            onChange={(value) => {
+              setDraft((current) => ({ ...current, [field]: value }));
+            }}
+            onSubmit={apply}
+          />
         ))}
         <Button size="sm" className="h-7" disabled={issue !== null} onClick={apply}>
           Apply

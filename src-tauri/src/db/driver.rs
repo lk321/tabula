@@ -7,6 +7,7 @@ use super::mongo::MongoDriver;
 use super::mssql::MssqlDriver;
 use super::mysql::MySqlDriver;
 use super::postgres::PostgresDriver;
+use super::rowquery::RowQuery;
 use super::sqlite::SqliteDriver;
 use super::types::{
     Capabilities, ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, DocumentQuery, Engine,
@@ -24,7 +25,12 @@ pub trait DatabaseDriver: Send + Sync {
     async fn get_columns(&self, object: &ObjectRef) -> AppResult<Vec<ColumnInfo>>;
     async fn get_structure(&self, object: &ObjectRef) -> AppResult<TableStructure>;
     async fn execute_query(&self, sql: &str, options: &QueryOptions) -> AppResult<Vec<ResultSet>>;
-    async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet>;
+    async fn fetch_rows(
+        &self,
+        object: &ObjectRef,
+        page: Page,
+        query: &RowQuery,
+    ) -> AppResult<ResultSet>;
     async fn search_objects(&self, term: &str, limit: u32) -> AppResult<Vec<DbObject>>;
     fn dialect(&self) -> &'static dyn Dialect;
     async fn close(&self);
@@ -39,6 +45,22 @@ pub trait DatabaseDriver: Send + Sync {
             filter_bar: false,
             structure: true,
         }
+    }
+
+    async fn query_columns(
+        &self,
+        object: &ObjectRef,
+        query: &RowQuery,
+    ) -> AppResult<Vec<ColumnInfo>> {
+        if query.is_empty() {
+            Ok(Vec::new())
+        } else {
+            self.get_columns(object).await
+        }
+    }
+
+    async fn count_rows(&self, _object: &ObjectRef, _query: &RowQuery) -> AppResult<u64> {
+        Err(AppError::query("row counts are not supported"))
     }
 
     async fn fetch_documents(

@@ -3,7 +3,7 @@ use tiberius::{Row, ToSql};
 use super::convert::kind_for_type_name;
 use super::pool::MssqlClient;
 use super::query::query_error;
-use crate::db::types::{ColumnInfo, DatabaseInfo, DbObject, ObjectKind, ObjectRef, Page};
+use crate::db::types::{ColumnInfo, DatabaseInfo, DbObject, ObjectKind, ObjectRef};
 use crate::error::{AppError, AppResult};
 
 const DEFAULT_SCHEMA: &str = "dbo";
@@ -21,27 +21,6 @@ pub struct ColumnMeta {
 
 pub fn quote_ident(name: &str) -> String {
     format!("[{}]", name.replace(']', "]]"))
-}
-
-pub fn page_sql(object: &ObjectRef, page: Page, order_by: &[String]) -> String {
-    let order = if order_by.is_empty() {
-        "(SELECT NULL)".to_owned()
-    } else {
-        order_by
-            .iter()
-            .map(|column| quote_ident(column))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    format!(
-        "SELECT * FROM {}.{}.{} ORDER BY {} OFFSET {} ROWS FETCH NEXT {} ROWS ONLY",
-        quote_ident(&object.database),
-        quote_ident(schema_of(object)),
-        quote_ident(&object.name),
-        order,
-        page.offset,
-        u64::from(page.limit) + 1
-    )
 }
 
 pub fn schema_of(object: &ObjectRef) -> &str {
@@ -314,14 +293,6 @@ mod tests {
     use super::*;
     use crate::db::types::ColumnKind;
 
-    fn object(schema: Option<&str>) -> ObjectRef {
-        ObjectRef {
-            database: "shop".to_owned(),
-            schema: schema.map(str::to_owned),
-            name: "orders".to_owned(),
-        }
-    }
-
     #[test]
     fn quote_ident_doubles_closing_brackets() {
         assert_eq!(quote_ident("plain"), "[plain]");
@@ -360,53 +331,6 @@ mod tests {
     fn search_sql_single_database_has_no_union() {
         let sql = search_sql(&["shop".to_owned()]).unwrap();
         assert!(!sql.contains("UNION ALL"));
-    }
-
-    #[test]
-    fn page_sql_orders_by_primary_key() {
-        let sql = page_sql(
-            &object(Some("sales")),
-            Page {
-                offset: 500,
-                limit: 500,
-            },
-            &["id".to_owned(), "ten]ant".to_owned()],
-        );
-        assert_eq!(
-            sql,
-            "SELECT * FROM [shop].[sales].[orders] ORDER BY [id], [ten]]ant] \
-             OFFSET 500 ROWS FETCH NEXT 501 ROWS ONLY"
-        );
-    }
-
-    #[test]
-    fn page_sql_without_primary_key_uses_constant_order() {
-        let sql = page_sql(
-            &object(None),
-            Page {
-                offset: 0,
-                limit: 10,
-            },
-            &[],
-        );
-        assert_eq!(
-            sql,
-            "SELECT * FROM [shop].[dbo].[orders] ORDER BY (SELECT NULL) \
-             OFFSET 0 ROWS FETCH NEXT 11 ROWS ONLY"
-        );
-    }
-
-    #[test]
-    fn page_sql_survives_maximum_limit() {
-        let sql = page_sql(
-            &object(None),
-            Page {
-                offset: u64::MAX,
-                limit: u32::MAX,
-            },
-            &[],
-        );
-        assert!(sql.ends_with("FETCH NEXT 4294967296 ROWS ONLY"));
     }
 
     #[test]

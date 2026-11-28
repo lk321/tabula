@@ -18,6 +18,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use self::convert::{TEXT_OID, convert_text, result_column};
 use self::pool::{Checkout, PoolHandle, describe};
 use crate::db::driver::DatabaseDriver;
+use crate::db::rowquery::{Flavor, RowQuery, SqlSpec, count_from, count_sql, select_sql};
 use crate::db::types::{
     ColumnInfo, ColumnKind, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page,
     QueryOptions, ResultColumn, ResultSet, ServerInfo, SslMode, TableStructure,
@@ -172,13 +173,28 @@ impl DatabaseDriver for PostgresDriver {
         Err(AppError::cancelled())
     }
 
-    async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet> {
+    async fn fetch_rows(
+        &self,
+        object: &ObjectRef,
+        page: Page,
+        query: &RowQuery,
+    ) -> AppResult<ResultSet> {
+        let columns = self.query_columns(object, query).await?;
+        let sql = select_sql(&sql_spec(object, &columns), page, query)?;
         let conn = self.checkout(&object.database).await?;
         let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
-        let sets = run_batch(&conn, &page_sql(object, page), limit).await?;
+        let sets = run_batch(&conn, &sql, limit).await?;
         sets.into_iter()
             .next()
             .ok_or_else(|| AppError::query("the query returned no result set"))
+    }
+
+    async fn count_rows(&self, object: &ObjectRef, query: &RowQuery) -> AppResult<u64> {
+        let columns = self.query_columns(object, query).await?;
+        let sql = count_sql(&sql_spec(object, &columns), query)?;
+        let conn = self.checkout(&object.database).await?;
+        let sets = run_batch(&conn, &sql, 1).await?;
+        count_from(sets.first().and_then(|set| set.rows.first()?.first()))
     }
 
     async fn search_objects(&self, term: &str, limit: u32) -> AppResult<Vec<DbObject>> {
@@ -209,16 +225,14 @@ fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn page_sql(object: &ObjectRef, page: Page) -> String {
-    let table = match &object.schema {
-        Some(schema) => format!("{}.{}", quote_ident(schema), quote_ident(&object.name)),
-        None => quote_ident(&object.name),
-    };
-    format!(
-        "SELECT * FROM {table} LIMIT {} OFFSET {}",
-        u64::from(page.limit) + 1,
-        page.offset
-    )
+fn sql_spec<'a>(object: &'a ObjectRef, columns: &'a [ColumnInfo]) -> SqlSpec<'a> {
+    SqlSpec {
+        flavor: Flavor::Postgres,
+        object,
+        columns,
+        default_schema: "",
+        default_order: &[],
+    }
 }
 
 struct TypedColumn {
@@ -333,34 +347,10 @@ impl<'a> Collector<'a> {
 mod tests {
     use super::*;
 
-    fn object(schema: Option<&str>, name: &str) -> ObjectRef {
-        ObjectRef {
-            database: "shop".to_owned(),
-            schema: schema.map(str::to_owned),
-            name: name.to_owned(),
-        }
-    }
-
     #[test]
     fn quote_ident_doubles_quotes() {
         assert_eq!(quote_ident("we\"ird"), "\"we\"\"ird\"");
         assert_eq!(quote_ident("plain"), "\"plain\"");
-    }
-
-    #[test]
-    fn page_sql_qualifies_and_fetches_one_extra_row() {
-        let page = Page {
-            offset: 100,
-            limit: 50,
-        };
-        assert_eq!(
-            page_sql(&object(Some("sa\"les"), "or\"ders"), page),
-            "SELECT * FROM \"sa\"\"les\".\"or\"\"ders\" LIMIT 51 OFFSET 100"
-        );
-        assert_eq!(
-            page_sql(&object(None, "t"), page),
-            "SELECT * FROM \"t\" LIMIT 51 OFFSET 100"
-        );
     }
 
     #[tokio::test]

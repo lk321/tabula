@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import type { ResultSet } from "@/types/ipc";
 
 import { JsonView } from "./json/JsonView";
+import type { SortState } from "./GridHeader";
 import { ResultGrid } from "./ResultGrid";
 
 type ViewMode = "grid" | "json";
@@ -12,12 +13,15 @@ type ViewMode = "grid" | "json";
 interface ResultViewerProps {
   result: ResultSet;
   rowOffset?: number;
+  sort?: SortState;
 }
 
-export function ResultViewer({ result, rowOffset = 0 }: ResultViewerProps) {
+export function ResultViewer({ result, rowOffset = 0, sort }: ResultViewerProps) {
   const [mode, setMode] = useState<ViewMode>("grid");
   const documents = result.documents;
-  if (documents === undefined) return <ResultGrid result={result} rowOffset={rowOffset} />;
+  if (documents === undefined) {
+    return <ResultGrid result={result} rowOffset={rowOffset} sort={sort} />;
+  }
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="border-border flex h-7 shrink-0 items-center gap-1 border-b px-2">

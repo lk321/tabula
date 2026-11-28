@@ -75,6 +75,7 @@ pub fn run() {
             explorer::search_objects,
             query::execute_query,
             query::fetch_rows,
+            query::count_rows,
             query::fetch_documents,
             query::get_capabilities,
             query::check_query,

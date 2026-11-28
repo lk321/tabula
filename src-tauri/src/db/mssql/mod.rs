@@ -11,12 +11,12 @@ use async_trait::async_trait;
 use bb8::{ManageConnection, Pool, PooledConnection, RunError};
 
 use self::metadata::{
-    list_databases, list_objects, load_columns, page_sql, primary_key_columns, quote_ident,
-    search_objects,
+    list_databases, list_objects, load_columns, primary_key_columns, quote_ident, search_objects,
 };
 use self::pool::{Failures, MssqlClient, TiberiusManager, build_config, build_pool, describe};
 use self::query::{last_row_count, query_error, run_batch, use_database};
 use crate::db::driver::DatabaseDriver;
+use crate::db::rowquery::{Flavor, RowQuery, SqlSpec, count_from, count_sql, select_sql};
 use crate::db::types::{
     ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page, QueryOptions, ResultSet,
     ServerInfo, TableStructure,
@@ -190,11 +190,18 @@ impl DatabaseDriver for MssqlDriver {
         &sqlparser::dialect::MsSqlDialect {}
     }
 
-    async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet> {
+    async fn fetch_rows(
+        &self,
+        object: &ObjectRef,
+        page: Page,
+        query: &RowQuery,
+    ) -> AppResult<ResultSet> {
         let mut conn = self.checkout().await?;
         conn.exclusive(async |client| {
             let columns = load_columns(client, object).await?;
-            let sql = page_sql(object, page, &primary_key_columns(&columns));
+            let order = primary_key_columns(&columns);
+            let infos: Vec<ColumnInfo> = columns.iter().map(|meta| meta.info.clone()).collect();
+            let sql = select_sql(&sql_spec(object, &infos, &order), page, query)?;
             let limit = usize::try_from(page.limit).unwrap_or(usize::MAX - 1);
             run_batch(client, &sql, limit)
                 .await
@@ -206,7 +213,33 @@ impl DatabaseDriver for MssqlDriver {
         .await
     }
 
+    async fn count_rows(&self, object: &ObjectRef, query: &RowQuery) -> AppResult<u64> {
+        let mut conn = self.checkout().await?;
+        conn.exclusive(async |client| {
+            let columns = load_columns(client, object).await?;
+            let infos: Vec<ColumnInfo> = columns.iter().map(|meta| meta.info.clone()).collect();
+            let sql = count_sql(&sql_spec(object, &infos, &[]), query)?;
+            let sets = run_batch(client, &sql, 1).await.map_err(query_error)?;
+            count_from(sets.first().and_then(|set| set.rows.first()?.first()))
+        })
+        .await
+    }
+
     async fn close(&self) {}
+}
+
+fn sql_spec<'a>(
+    object: &'a ObjectRef,
+    columns: &'a [ColumnInfo],
+    default_order: &'a [String],
+) -> SqlSpec<'a> {
+    SqlSpec {
+        flavor: Flavor::Mssql,
+        object,
+        columns,
+        default_schema: "dbo",
+        default_order,
+    }
 }
 
 #[cfg(test)]

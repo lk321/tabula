@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use self::convert::{convert_value, result_column};
 use crate::db::driver::DatabaseDriver;
+use crate::db::rowquery::{Flavor, RowQuery, SqlSpec, count_from, count_sql, select_sql};
 use crate::db::types::{
     ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page, QueryOptions, ResultSet,
     ServerInfo, SslFiles, SslMode, TableStructure,
@@ -129,13 +130,29 @@ impl DatabaseDriver for MySqlDriver {
         &sqlparser::dialect::MySqlDialect {}
     }
 
-    async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet> {
+    async fn fetch_rows(
+        &self,
+        object: &ObjectRef,
+        page: Page,
+        query: &RowQuery,
+    ) -> AppResult<ResultSet> {
+        let columns = self.query_columns(object, query).await?;
+        let spec = sql_spec(object, &columns);
+        let sql = select_sql(&spec, page, query)?;
         let mut conn = self.connection().await?;
         let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
-        let sets = run_query(&mut conn, &page_sql(object, page), limit).await?;
+        let sets = run_query(&mut conn, &sql, limit).await?;
         sets.into_iter()
             .next()
             .ok_or_else(|| AppError::query("the query returned no result set"))
+    }
+
+    async fn count_rows(&self, object: &ObjectRef, query: &RowQuery) -> AppResult<u64> {
+        let columns = self.query_columns(object, query).await?;
+        let sql = count_sql(&sql_spec(object, &columns), query)?;
+        let mut conn = self.connection().await?;
+        let sets = run_query(&mut conn, &sql, 1).await?;
+        count_from(sets.first().and_then(|set| set.rows.first()?.first()))
     }
 
     async fn close(&self) {
@@ -243,14 +260,14 @@ fn quote_ident(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
-fn page_sql(object: &ObjectRef, page: Page) -> String {
-    format!(
-        "SELECT * FROM {}.{} LIMIT {} OFFSET {}",
-        quote_ident(&object.database),
-        quote_ident(&object.name),
-        u64::from(page.limit) + 1,
-        page.offset
-    )
+fn sql_spec<'a>(object: &'a ObjectRef, columns: &'a [ColumnInfo]) -> SqlSpec<'a> {
+    SqlSpec {
+        flavor: Flavor::MySql,
+        object,
+        columns,
+        default_schema: "",
+        default_order: &[],
+    }
 }
 
 async fn run_query(conn: &mut Conn, sql: &str, max_rows: usize) -> AppResult<Vec<ResultSet>> {
@@ -306,8 +323,9 @@ mod tests {
             offset: 100,
             limit: 50,
         };
+        let target = object("shop", "or`ders");
         assert_eq!(
-            page_sql(&object("shop", "or`ders"), page),
+            select_sql(&sql_spec(&target, &[]), page, &RowQuery::default()).unwrap(),
             "SELECT * FROM `shop`.`or``ders` LIMIT 51 OFFSET 100"
         );
     }

@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use self::convert::{convert_value, kind_from_declared_type};
 use crate::db::driver::DatabaseDriver;
+use crate::db::rowquery::{Flavor, RowQuery, SqlSpec, count_from, count_sql, select_sql};
 use crate::db::types::{
     ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page, QueryOptions,
     ResultColumn, ResultSet, ServerInfo, TableStructure,
@@ -121,8 +122,14 @@ impl DatabaseDriver for SqliteDriver {
         result
     }
 
-    async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet> {
-        let sql = page_sql(object, page);
+    async fn fetch_rows(
+        &self,
+        object: &ObjectRef,
+        page: Page,
+        query: &RowQuery,
+    ) -> AppResult<ResultSet> {
+        let columns = self.query_columns(object, query).await?;
+        let sql = select_sql(&sql_spec(object, &columns), page, query)?;
         let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
         let sets = self
             .with_conn(move |conn| run_batch(conn, &sql, limit, &CancellationToken::new()))
@@ -130,6 +137,15 @@ impl DatabaseDriver for SqliteDriver {
         sets.into_iter()
             .next()
             .ok_or_else(|| AppError::query("the query returned no result set"))
+    }
+
+    async fn count_rows(&self, object: &ObjectRef, query: &RowQuery) -> AppResult<u64> {
+        let columns = self.query_columns(object, query).await?;
+        let sql = count_sql(&sql_spec(object, &columns), query)?;
+        let sets = self
+            .with_conn(move |conn| run_batch(conn, &sql, 1, &CancellationToken::new()))
+            .await?;
+        count_from(sets.first().and_then(|set| set.rows.first()?.first()))
     }
 
     async fn search_objects(&self, term: &str, limit: u32) -> AppResult<Vec<DbObject>> {
@@ -173,14 +189,14 @@ pub(super) fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn page_sql(object: &ObjectRef, page: Page) -> String {
-    format!(
-        "SELECT * FROM {}.{} LIMIT {} OFFSET {}",
-        quote_ident(&object.database),
-        quote_ident(&object.name),
-        u64::from(page.limit) + 1,
-        page.offset
-    )
+fn sql_spec<'a>(object: &'a ObjectRef, columns: &'a [ColumnInfo]) -> SqlSpec<'a> {
+    SqlSpec {
+        flavor: Flavor::Sqlite,
+        object,
+        columns,
+        default_schema: "",
+        default_order: &[],
+    }
 }
 
 fn run_batch(
@@ -237,23 +253,6 @@ mod tests {
     #[test]
     fn quote_ident_doubles_quotes() {
         assert_eq!(quote_ident("we\"ird"), "\"we\"\"ird\"");
-    }
-
-    #[test]
-    fn page_sql_fetches_one_extra_row() {
-        let object = ObjectRef {
-            database: "main".to_owned(),
-            schema: None,
-            name: "or\"ders".to_owned(),
-        };
-        let page = Page {
-            offset: 10,
-            limit: 5,
-        };
-        assert_eq!(
-            page_sql(&object, page),
-            "SELECT * FROM \"main\".\"or\"\"ders\" LIMIT 6 OFFSET 10"
-        );
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tabula_lib::db::driver::DatabaseDriver;
 use tabula_lib::db::mongo::MongoDriver;
+use tabula_lib::db::rowquery::RowQuery;
 use tabula_lib::db::types::{
     ColumnKind, ConnectionConfig, DocumentQuery, Engine, GuardKind, ObjectKind, ObjectRef, Page,
     QueryLanguage, QueryOptions, ResultSet, SslMode,
@@ -701,6 +702,7 @@ async fn fetch_documents_applies_filter_projection_sort_and_paging() {
                 offset: 0,
                 limit: 5,
             },
+            &RowQuery::default(),
         )
         .await
         .unwrap();
