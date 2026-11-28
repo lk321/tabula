@@ -162,7 +162,7 @@ mod tests {
     use sqlparser::dialect::{Dialect, MySqlDialect};
 
     use super::*;
-    use crate::db::types::{ColumnInfo, DatabaseInfo, DbObject, ServerInfo};
+    use crate::db::types::{ColumnInfo, DatabaseInfo, DbObject, ServerInfo, TableStructure};
 
     struct CountingDriver {
         calls: AtomicUsize,
@@ -205,6 +205,10 @@ mod tests {
 
         async fn get_columns(&self, _object: &ObjectRef) -> AppResult<Vec<ColumnInfo>> {
             Ok(Vec::new())
+        }
+
+        async fn get_structure(&self, _object: &ObjectRef) -> AppResult<TableStructure> {
+            Err(AppError::query("unused"))
         }
 
         async fn execute_query(

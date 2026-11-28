@@ -6,7 +6,13 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
-import { objectLabel, openDataTab, openSqlTab, useTabs } from "@/features/workspace/tabs";
+import {
+  objectLabel,
+  openDataTab,
+  openSqlTab,
+  openStructureTab,
+  useTabs,
+} from "@/features/workspace/tabs";
 import type { ConnectionConfig } from "@/types/ipc";
 
 import { OBJECT_ICONS, PRIMARY_KEY_CLASS, TREE_ICONS } from "./objectIcons";
@@ -64,6 +70,13 @@ function ObjectRows({
               }}
             >
               Open data
+            </ContextMenuItem>
+            <ContextMenuItem
+              onSelect={() => {
+                dispatch(openStructureTab(connectionId, object));
+              }}
+            >
+              View Structure
             </ContextMenuItem>
             <ContextMenuItem
               onSelect={() => {

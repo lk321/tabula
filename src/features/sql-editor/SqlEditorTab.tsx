@@ -1,11 +1,4 @@
-import {
-  MSSQL,
-  MySQL,
-  PostgreSQL,
-  SQLite,
-  StandardSQL,
-  type SQLDialect,
-} from "@codemirror/lang-sql";
+import { StandardSQL } from "@codemirror/lang-sql";
 import { useQueryClient } from "@tanstack/react-query";
 import CodeMirror, { EditorView, Prec, keymap } from "@uiw/react-codemirror";
 import { useMemo, useRef, useState } from "react";
@@ -17,22 +10,16 @@ import { useSavedQueryActions } from "@/features/saved-queries/useSavedQueryActi
 import { isDirty, useTabs, type SqlEditorTabState } from "@/features/workspace/tabs";
 import { ipc, queryKeys } from "@/lib/ipc";
 import { useConnection } from "@/lib/queries";
-import type { Engine, ObjectRef } from "@/types/ipc";
+import type { ObjectRef } from "@/types/ipc";
 
 import { sqlLanguage } from "./completion/sqlLanguage";
+import { DIALECTS } from "./dialects";
 import { EditorToolbar } from "./EditorToolbar";
 import { GuardDialog } from "./GuardDialog";
 import { ResultsPanel } from "./ResultsPanel";
 import { statementHighlight } from "./statementHighlight";
 import { statementAt } from "./statements";
 import { useRunQuery } from "./useRunQuery";
-
-const DIALECTS: Record<Engine, SQLDialect> = {
-  mysql: MySQL,
-  mssql: MSSQL,
-  postgres: PostgreSQL,
-  sqlite: SQLite,
-};
 
 function sqlToRun(view: EditorView): string {
   const { from, to } = view.state.selection.main;

@@ -4,7 +4,7 @@ use tabula_lib::db::driver::DatabaseDriver;
 use tabula_lib::db::sqlite::SqliteDriver;
 use tabula_lib::db::types::{
     ColumnKind, ConnectionConfig, Engine, GuardKind, ObjectKind, ObjectRef, Page, QueryOptions,
-    SslMode,
+    SslMode, TableStructure,
 };
 use tabula_lib::db::value::Value;
 use tabula_lib::error::AppError;
@@ -345,4 +345,95 @@ async fn guard_uses_the_sqlite_dialect() {
     );
     let guarded = guard::analyze("DELETE FROM users WHERE id = 1", driver.dialect(), false);
     assert_eq!(guarded.len(), 0);
+}
+
+fn assert_child_structure(structure: &TableStructure, child: &str, parent: &str) {
+    assert_eq!(structure.kind, ObjectKind::Table);
+    let columns: Vec<&str> = structure.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["tenant", "seq", "parent_id", "code"]);
+    let keys: Vec<&str> = structure
+        .columns
+        .iter()
+        .filter(|c| c.primary_key)
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(keys, ["tenant", "seq"]);
+    let primary = structure.indexes.iter().find(|i| i.primary).unwrap();
+    assert!(primary.unique);
+    assert_eq!(primary.columns, ["tenant", "seq"]);
+    let unique = structure
+        .indexes
+        .iter()
+        .find(|i| !i.primary && i.columns == ["code"])
+        .unwrap();
+    assert!(unique.unique);
+    assert_eq!(structure.foreign_keys.len(), 1);
+    let key = &structure.foreign_keys[0];
+    assert_eq!(key.columns, ["tenant", "parent_id"]);
+    assert_eq!(key.referenced.name, parent);
+    assert_eq!(key.referenced_columns, ["tenant", "id"]);
+    assert_eq!(key.on_delete.as_deref(), Some("CASCADE"));
+    let ddl = structure.ddl.as_deref().unwrap();
+    assert!(ddl.contains(child), "{ddl}");
+}
+
+fn assert_view_structure(structure: &TableStructure, view: &str) {
+    assert_eq!(structure.kind, ObjectKind::View);
+    let columns: Vec<&str> = structure.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["tenant", "code"]);
+    let ddl = structure.ddl.as_deref().unwrap();
+    assert!(ddl.contains(view), "{ddl}");
+}
+
+#[tokio::test]
+async fn structure_reports_columns_indexes_foreign_keys_and_ddl() {
+    let (_dir, driver) = driver();
+    for sql in [
+        "CREATE TABLE tabula_struct_parent (id int NOT NULL, tenant int NOT NULL, \
+         PRIMARY KEY (tenant, id))",
+        "CREATE TABLE tabula_struct_child (tenant int NOT NULL, seq int NOT NULL, \
+         parent_id int NOT NULL, code varchar(20) NOT NULL, PRIMARY KEY (tenant, seq), \
+         FOREIGN KEY (tenant, parent_id) REFERENCES tabula_struct_parent (tenant, id) \
+         ON DELETE CASCADE)",
+        "CREATE UNIQUE INDEX tabula_struct_child_code ON tabula_struct_child (code)",
+        "CREATE VIEW tabula_struct_view AS SELECT tenant, code FROM tabula_struct_child",
+    ] {
+        driver.execute_query(sql, &options(10)).await.unwrap();
+    }
+    let child = driver
+        .get_structure(&main_ref("tabula_struct_child"))
+        .await
+        .unwrap();
+    let view = driver
+        .get_structure(&main_ref("tabula_struct_view"))
+        .await
+        .unwrap();
+    assert_child_structure(&child, "tabula_struct_child", "tabula_struct_parent");
+    assert_view_structure(&view, "tabula_struct_view");
+    let ddl = child.ddl.as_deref().unwrap();
+    assert!(
+        ddl.contains("CREATE UNIQUE INDEX tabula_struct_child_code"),
+        "{ddl}"
+    );
+    let missing = driver.get_structure(&main_ref("tabula_struct_gone")).await;
+    assert!(matches!(missing, Err(AppError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn structure_synthesizes_primary_key_for_rowid_tables() {
+    let (_dir, driver) = driver();
+    driver
+        .execute_query(
+            "CREATE TABLE tabula_struct_rowid (id integer PRIMARY KEY, label text)",
+            &options(10),
+        )
+        .await
+        .unwrap();
+    let structure = driver
+        .get_structure(&main_ref("tabula_struct_rowid"))
+        .await
+        .unwrap();
+    assert_eq!(structure.indexes.len(), 1);
+    assert!(structure.indexes[0].primary);
+    assert_eq!(structure.indexes[0].columns, ["id"]);
 }

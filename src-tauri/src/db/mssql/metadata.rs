@@ -147,7 +147,7 @@ fn columns_sql(database: &str) -> String {
     )
 }
 
-fn text(row: &Row, index: usize) -> AppResult<String> {
+pub(super) fn text(row: &Row, index: usize) -> AppResult<String> {
     Ok(row
         .try_get::<&str, _>(index)
         .map_err(query_error)?
@@ -155,7 +155,7 @@ fn text(row: &Row, index: usize) -> AppResult<String> {
         .to_owned())
 }
 
-fn int(row: &Row, index: usize) -> AppResult<Option<i32>> {
+pub(super) fn int(row: &Row, index: usize) -> AppResult<Option<i32>> {
     row.try_get::<i32, _>(index).map_err(query_error)
 }
 

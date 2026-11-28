@@ -8,7 +8,13 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
-import { objectLabel, openDataTab, openSqlTab, useTabs } from "@/features/workspace/tabs";
+import {
+  objectLabel,
+  openDataTab,
+  openSqlTab,
+  openStructureTab,
+  useTabs,
+} from "@/features/workspace/tabs";
 import { ipc, queryKeys } from "@/lib/ipc";
 import type { DbObject } from "@/types/ipc";
 
@@ -85,6 +91,13 @@ function ObjectNode({ connectionId, object, level }: NodeProps) {
             }}
           >
             Open data
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => {
+              dispatch(openStructureTab(connectionId, object));
+            }}
+          >
+            View Structure
           </ContextMenuItem>
           <ContextMenuItem
             onSelect={() => {

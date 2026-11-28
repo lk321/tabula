@@ -9,7 +9,7 @@ use super::postgres::PostgresDriver;
 use super::sqlite::SqliteDriver;
 use super::types::{
     ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, Engine, ObjectRef, Page, QueryOptions,
-    ResultSet, ServerInfo,
+    ResultSet, ServerInfo, TableStructure,
 };
 use crate::error::AppResult;
 
@@ -19,6 +19,7 @@ pub trait DatabaseDriver: Send + Sync {
     async fn get_databases(&self) -> AppResult<Vec<DatabaseInfo>>;
     async fn get_tables(&self, database: &str) -> AppResult<Vec<DbObject>>;
     async fn get_columns(&self, object: &ObjectRef) -> AppResult<Vec<ColumnInfo>>;
+    async fn get_structure(&self, object: &ObjectRef) -> AppResult<TableStructure>;
     async fn execute_query(&self, sql: &str, options: &QueryOptions) -> AppResult<Vec<ResultSet>>;
     async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet>;
     async fn search_objects(&self, term: &str, limit: u32) -> AppResult<Vec<DbObject>>;

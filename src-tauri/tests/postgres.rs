@@ -5,7 +5,7 @@ use tabula_lib::db::driver::DatabaseDriver;
 use tabula_lib::db::postgres::PostgresDriver;
 use tabula_lib::db::types::{
     ColumnKind, ConnectionConfig, Engine, GuardKind, ObjectKind, ObjectRef, Page, QueryOptions,
-    SslMode,
+    SslMode, TableStructure,
 };
 use tabula_lib::db::value::Value;
 use tabula_lib::error::AppError;
@@ -540,4 +540,102 @@ async fn cancel_works_while_draining_a_huge_result() {
         .unwrap_err();
     assert!(matches!(error, AppError::Cancelled(_)), "{error:?}");
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+fn assert_child_structure(structure: &TableStructure, child: &str, parent: &str) {
+    assert_eq!(structure.kind, ObjectKind::Table);
+    let columns: Vec<&str> = structure.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["tenant", "seq", "parent_id", "code"]);
+    let keys: Vec<&str> = structure
+        .columns
+        .iter()
+        .filter(|c| c.primary_key)
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(keys, ["tenant", "seq"]);
+    let primary = structure.indexes.iter().find(|i| i.primary).unwrap();
+    assert!(primary.unique);
+    assert_eq!(primary.columns, ["tenant", "seq"]);
+    let unique = structure
+        .indexes
+        .iter()
+        .find(|i| !i.primary && i.columns == ["code"])
+        .unwrap();
+    assert!(unique.unique);
+    assert_eq!(structure.foreign_keys.len(), 1);
+    let key = &structure.foreign_keys[0];
+    assert_eq!(key.columns, ["tenant", "parent_id"]);
+    assert_eq!(key.referenced.name, parent);
+    assert_eq!(key.referenced_columns, ["tenant", "id"]);
+    assert_eq!(key.on_delete.as_deref(), Some("CASCADE"));
+    let ddl = structure.ddl.as_deref().unwrap();
+    assert!(ddl.contains(child), "{ddl}");
+}
+
+fn assert_view_structure(structure: &TableStructure, view: &str) {
+    assert_eq!(structure.kind, ObjectKind::View);
+    let columns: Vec<&str> = structure.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["tenant", "code"]);
+    let ddl = structure.ddl.as_deref().unwrap();
+    assert!(ddl.contains(view), "{ddl}");
+}
+
+async fn run_ddl(driver: &PostgresDriver, sql: &str) {
+    driver.execute_query(sql, &options(10)).await.unwrap();
+}
+
+#[tokio::test]
+async fn structure_reports_columns_indexes_foreign_keys_and_ddl() {
+    let Some(config) = env_config() else { return };
+    let database = database_of(&config);
+    let driver = PostgresDriver::new(&config).unwrap();
+    let drops = [
+        "DROP VIEW IF EXISTS public.tabula_struct_view",
+        "DROP TABLE IF EXISTS public.tabula_struct_child",
+        "DROP TABLE IF EXISTS public.tabula_struct_parent",
+    ];
+    for sql in drops {
+        run_ddl(&driver, sql).await;
+    }
+    run_ddl(
+        &driver,
+        "CREATE TABLE public.tabula_struct_parent (id int NOT NULL, tenant int NOT NULL, \
+         PRIMARY KEY (tenant, id))",
+    )
+    .await;
+    run_ddl(
+        &driver,
+        "CREATE TABLE public.tabula_struct_child (tenant int NOT NULL, seq int NOT NULL, \
+         parent_id int NOT NULL, code varchar(20) NOT NULL DEFAULT 'x', \
+         PRIMARY KEY (tenant, seq), \
+         CONSTRAINT tabula_struct_child_fk FOREIGN KEY (tenant, parent_id) \
+         REFERENCES public.tabula_struct_parent (tenant, id) ON DELETE CASCADE)",
+    )
+    .await;
+    run_ddl(
+        &driver,
+        "CREATE UNIQUE INDEX tabula_struct_child_code ON public.tabula_struct_child (code)",
+    )
+    .await;
+    run_ddl(
+        &driver,
+        "CREATE VIEW public.tabula_struct_view AS \
+         SELECT tenant, code FROM public.tabula_struct_child",
+    )
+    .await;
+    let child = driver
+        .get_structure(&table_ref(&database, "public", "tabula_struct_child"))
+        .await;
+    let view = driver
+        .get_structure(&table_ref(&database, "public", "tabula_struct_view"))
+        .await;
+    for sql in drops {
+        run_ddl(&driver, sql).await;
+    }
+    let child = child.unwrap();
+    assert_child_structure(&child, "tabula_struct_child", "tabula_struct_parent");
+    assert_view_structure(&view.unwrap(), "tabula_struct_view");
+    let ddl = child.ddl.as_deref().unwrap();
+    assert!(ddl.contains("DEFAULT 'x'::character varying"), "{ddl}");
+    assert!(ddl.contains("CREATE UNIQUE INDEX"), "{ddl}");
 }

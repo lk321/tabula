@@ -1,4 +1,5 @@
 import { DataViewTab } from "@/features/data-view/DataViewTab";
+import { StructureTab } from "@/features/structure/StructureTab";
 import { SqlEditorTab } from "@/features/sql-editor/SqlEditorTab";
 
 import { DiscardChangesDialog } from "./DiscardChangesDialog";
@@ -16,7 +17,9 @@ export function Workspace() {
         {state.tabs.length === 0 && <EmptyState />}
         {state.tabs.map((tab) => (
           <div key={tab.id} className={tab.id === state.activeId ? "h-full" : "hidden"}>
-            {tab.kind === "sql" ? <SqlEditorTab tab={tab} /> : <DataViewTab tab={tab} />}
+            {tab.kind === "sql" && <SqlEditorTab tab={tab} />}
+            {tab.kind === "data" && <DataViewTab tab={tab} />}
+            {tab.kind === "structure" && <StructureTab tab={tab} />}
           </div>
         ))}
       </div>

@@ -1,12 +1,14 @@
-import { Circle, Code2, Table2, X } from "lucide-react";
+import { Circle, Code2, ListTree, Table2, X } from "lucide-react";
 
 import { useConnection } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 import { useTabs, type WorkspaceTab } from "./tabs";
 
+const TAB_ICONS = { sql: Code2, data: Table2, structure: ListTree };
+
 function TabIcon({ tab }: { tab: WorkspaceTab }) {
-  const Icon = tab.kind === "sql" ? Code2 : Table2;
+  const Icon = TAB_ICONS[tab.kind];
   return <Icon className="text-muted-foreground size-3.5 shrink-0" />;
 }
 

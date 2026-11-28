@@ -17,6 +17,7 @@ import type {
   SavedQuery,
   SavedQueryInput,
   ServerInfo,
+  TableStructure,
 } from "@/types/ipc";
 
 export const ipc = {
@@ -31,6 +32,8 @@ export const ipc = {
     invoke<DbObject[]>("get_tables", { connectionId, database }),
   getColumns: (connectionId: string, object: ObjectRef) =>
     invoke<ColumnInfo[]>("get_columns", { connectionId, object }),
+  getStructure: (connectionId: string, object: ObjectRef) =>
+    invoke<TableStructure>("get_structure", { connectionId, object }),
   executeQuery: (connectionId: string, sql: string, options: QueryOptions) =>
     invoke<QueryOutcome>("execute_query", { connectionId, sql, options }),
   fetchRows: (connectionId: string, object: ObjectRef, page: Page) =>
@@ -91,6 +94,8 @@ export const queryKeys = {
     ["connection", connectionId, "tables", database] as const,
   columns: (connectionId: string, object: ObjectRef) =>
     ["connection", connectionId, "columns", object.database, object.schema, object.name] as const,
+  structure: (connectionId: string, object: ObjectRef) =>
+    ["connection", connectionId, "structure", object.database, object.schema, object.name] as const,
   search: (connectionId: string, term: string) =>
     ["connection", connectionId, "search", term] as const,
   rows: (connectionId: string, object: ObjectRef, page: Page) =>

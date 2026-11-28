@@ -3,6 +3,7 @@ import type { Dispatch } from "react";
 import type { PaletteMode } from "@/features/search/paletteState";
 import {
   openSqlTab,
+  openStructureTab,
   type TabsAction,
   type TabsState,
   type WorkspaceTab,
@@ -65,6 +66,18 @@ function hasTabs(ctx: CommandContext): boolean {
 function hasSavedQuery(ctx: CommandContext): boolean {
   const tab = activeTab(ctx);
   return tab?.kind === "sql" && tab.savedQueryId !== null && getEditorHandle(tab.id) !== undefined;
+}
+
+function hasObjectTab(ctx: CommandContext): boolean {
+  const tab = activeTab(ctx);
+  return tab?.kind === "data" || tab?.kind === "structure";
+}
+
+function viewStructure(ctx: CommandContext): void {
+  const tab = activeTab(ctx);
+  if (tab?.kind === "data" || tab?.kind === "structure") {
+    ctx.dispatchTab(openStructureTab(tab.connectionId, tab.object));
+  }
 }
 
 function newQuery(ctx: CommandContext): void {
@@ -248,6 +261,14 @@ export const staticCommands: Command[] = [
     run: (ctx) => {
       activeHandle(ctx)?.stop();
     },
+  },
+  {
+    id: "view.structure",
+    title: "View Structure",
+    group: "View",
+    menu: { submenu: "view", order: 36 },
+    enabled: hasObjectTab,
+    run: viewStructure,
   },
   {
     id: "view.history",

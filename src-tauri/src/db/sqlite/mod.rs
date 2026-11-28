@@ -1,5 +1,6 @@
 mod convert;
 mod metadata;
+mod structure;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,7 +14,7 @@ use self::convert::{convert_value, kind_from_declared_type};
 use crate::db::driver::DatabaseDriver;
 use crate::db::types::{
     ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page, QueryOptions,
-    ResultColumn, ResultSet, ServerInfo,
+    ResultColumn, ResultSet, ServerInfo, TableStructure,
 };
 use crate::error::{AppError, AppResult};
 
@@ -86,6 +87,12 @@ impl DatabaseDriver for SqliteDriver {
     async fn get_columns(&self, object: &ObjectRef) -> AppResult<Vec<ColumnInfo>> {
         let object = object.clone();
         self.with_conn(move |conn| metadata::list_columns(conn, &object))
+            .await
+    }
+
+    async fn get_structure(&self, object: &ObjectRef) -> AppResult<TableStructure> {
+        let object = object.clone();
+        self.with_conn(move |conn| structure::load_structure(conn, &object))
             .await
     }
 

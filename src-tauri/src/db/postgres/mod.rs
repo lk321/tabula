@@ -2,6 +2,7 @@ mod convert;
 mod metadata;
 mod pool;
 mod split;
+mod structure;
 mod tls;
 
 use std::collections::HashMap;
@@ -18,7 +19,7 @@ use self::pool::{Checkout, PoolHandle, describe};
 use crate::db::driver::DatabaseDriver;
 use crate::db::types::{
     ColumnInfo, ColumnKind, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page,
-    QueryOptions, ResultColumn, ResultSet, ServerInfo, SslMode,
+    QueryOptions, ResultColumn, ResultSet, ServerInfo, SslMode, TableStructure,
 };
 use crate::db::value::Value;
 use crate::error::{AppError, AppResult};
@@ -127,6 +128,11 @@ impl DatabaseDriver for PostgresDriver {
     async fn get_columns(&self, object: &ObjectRef) -> AppResult<Vec<ColumnInfo>> {
         let conn = self.checkout(&object.database).await?;
         metadata::list_columns(&conn, object).await
+    }
+
+    async fn get_structure(&self, object: &ObjectRef) -> AppResult<TableStructure> {
+        let conn = self.checkout(&object.database).await?;
+        structure::load_structure(&conn, object).await
     }
 
     async fn execute_query(&self, sql: &str, options: &QueryOptions) -> AppResult<Vec<ResultSet>> {

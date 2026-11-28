@@ -37,6 +37,7 @@ pub fn run() {
             explorer::get_databases,
             explorer::get_tables,
             explorer::get_columns,
+            explorer::get_structure,
             explorer::search_objects,
             query::execute_query,
             query::fetch_rows,

@@ -1,5 +1,6 @@
 mod convert;
 mod metadata;
+mod structure;
 
 use async_trait::async_trait;
 use mysql_async::prelude::Queryable;
@@ -10,7 +11,7 @@ use self::convert::{convert_value, result_column};
 use crate::db::driver::DatabaseDriver;
 use crate::db::types::{
     ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page, QueryOptions, ResultSet,
-    ServerInfo, SslMode,
+    ServerInfo, SslMode, TableStructure,
 };
 use crate::error::{AppError, AppResult};
 
@@ -77,6 +78,11 @@ impl DatabaseDriver for MySqlDriver {
     async fn get_columns(&self, object: &ObjectRef) -> AppResult<Vec<ColumnInfo>> {
         let mut conn = self.connection().await?;
         metadata::list_columns(&mut conn, object).await
+    }
+
+    async fn get_structure(&self, object: &ObjectRef) -> AppResult<TableStructure> {
+        let mut conn = self.connection().await?;
+        structure::load_structure(&mut conn, object).await
     }
 
     async fn execute_query(&self, sql: &str, options: &QueryOptions) -> AppResult<Vec<ResultSet>> {

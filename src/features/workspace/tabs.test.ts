@@ -16,6 +16,38 @@ function open(state: TabsState, id: string): TabsState {
 }
 
 describe("tabsReducer", () => {
+  it("opens a structure tab and activates it again instead of duplicating", () => {
+    const withData = open(initialTabsState, "d");
+    const first = tabsReducer(withData, {
+      type: "openStructure",
+      id: "s1",
+      connectionId: "c1",
+      object: orders,
+    });
+    expect(first.tabs).toHaveLength(2);
+    expect(first.tabs[1]).toMatchObject({
+      kind: "structure",
+      title: "orders · Structure",
+      connectionId: "c1",
+    });
+    const other = tabsReducer(first, { type: "activate", id: "d" });
+    const again = tabsReducer(other, {
+      type: "openStructure",
+      id: "s2",
+      connectionId: "c1",
+      object: orders,
+    });
+    expect(again.tabs).toHaveLength(2);
+    expect(again.activeId).toBe("s1");
+    const otherConnection = tabsReducer(again, {
+      type: "openStructure",
+      id: "s3",
+      connectionId: "c2",
+      object: orders,
+    });
+    expect(otherConnection.tabs).toHaveLength(3);
+  });
+
   it("numbers query tabs and activates the new one", () => {
     const one = tabsReducer(initialTabsState, {
       type: "openSql",

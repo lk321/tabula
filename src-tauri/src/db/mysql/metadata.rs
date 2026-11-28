@@ -144,7 +144,7 @@ fn escape_like(term: &str) -> String {
     escaped
 }
 
-fn object_kind(raw: &str) -> Option<ObjectKind> {
+pub(super) fn object_kind(raw: &str) -> Option<ObjectKind> {
     match raw {
         "BASE TABLE" => Some(ObjectKind::Table),
         "VIEW" | "SYSTEM VIEW" => Some(ObjectKind::View),

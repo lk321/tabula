@@ -2,6 +2,7 @@ mod convert;
 mod metadata;
 mod pool;
 mod query;
+mod structure;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use self::query::{last_row_count, query_error, run_batch, use_database};
 use crate::db::driver::DatabaseDriver;
 use crate::db::types::{
     ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page, QueryOptions, ResultSet,
-    ServerInfo,
+    ServerInfo, TableStructure,
 };
 use crate::error::{AppError, AppResult};
 
@@ -140,6 +141,12 @@ impl DatabaseDriver for MssqlDriver {
             .exclusive(async |client| load_columns(client, object).await)
             .await?;
         Ok(columns.into_iter().map(|column| column.info).collect())
+    }
+
+    async fn get_structure(&self, object: &ObjectRef) -> AppResult<TableStructure> {
+        let mut conn = self.checkout().await?;
+        conn.exclusive(async |client| structure::load_structure(client, object).await)
+            .await
     }
 
     async fn execute_query(&self, sql: &str, options: &QueryOptions) -> AppResult<Vec<ResultSet>> {

@@ -128,6 +128,42 @@ pub struct ColumnInfo {
     pub primary_key: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexInfo {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignKeyInfo {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub referenced: ObjectRef,
+    pub referenced_columns: Vec<String>,
+    pub on_update: Option<String>,
+    pub on_delete: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableStructure {
+    pub object: ObjectRef,
+    pub kind: ObjectKind,
+    pub columns: Vec<ColumnInfo>,
+    pub indexes: Vec<IndexInfo>,
+    pub foreign_keys: Vec<ForeignKeyInfo>,
+    pub ddl: Option<String>,
+}
+
+pub fn normalize_fk_action(raw: &str) -> Option<String> {
+    let action = raw.trim().replace('_', " ").to_ascii_uppercase();
+    (!action.is_empty()).then_some(action)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultColumn {
@@ -225,6 +261,13 @@ mod tests {
         assert_eq!(set.rows.len(), 3);
         assert!(set.has_more);
         assert!(!ResultSet::with_rows(Vec::new(), vec![vec![Value::Null]], 3).has_more);
+    }
+
+    #[test]
+    fn normalizes_fk_actions() {
+        assert_eq!(normalize_fk_action("SET_NULL").as_deref(), Some("SET NULL"));
+        assert_eq!(normalize_fk_action("cascade").as_deref(), Some("CASCADE"));
+        assert_eq!(normalize_fk_action(" "), None);
     }
 
     #[test]

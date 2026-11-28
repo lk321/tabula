@@ -5,6 +5,7 @@ use tabula_lib::db::driver::DatabaseDriver;
 use tabula_lib::db::mssql::MssqlDriver;
 use tabula_lib::db::types::{
     ColumnKind, ConnectionConfig, Engine, ObjectKind, ObjectRef, Page, QueryOptions, SslMode,
+    TableStructure,
 };
 use tabula_lib::db::value::Value;
 use tabula_lib::error::AppError;
@@ -582,4 +583,98 @@ async fn search_finds_tables_and_views_across_databases() {
 
     assert!(none.unwrap().is_empty());
     assert!(wildcard.unwrap().iter().all(|o| o.id.name.contains('%')));
+}
+
+fn assert_child_structure(structure: &TableStructure, child: &str, parent: &str) {
+    assert_eq!(structure.kind, ObjectKind::Table);
+    let columns: Vec<&str> = structure.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["tenant", "seq", "parent_id", "code"]);
+    let keys: Vec<&str> = structure
+        .columns
+        .iter()
+        .filter(|c| c.primary_key)
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(keys, ["tenant", "seq"]);
+    let primary = structure.indexes.iter().find(|i| i.primary).unwrap();
+    assert!(primary.unique);
+    assert_eq!(primary.columns, ["tenant", "seq"]);
+    let unique = structure
+        .indexes
+        .iter()
+        .find(|i| !i.primary && i.columns == ["code"])
+        .unwrap();
+    assert!(unique.unique);
+    assert_eq!(structure.foreign_keys.len(), 1);
+    let key = &structure.foreign_keys[0];
+    assert_eq!(key.columns, ["tenant", "parent_id"]);
+    assert_eq!(key.referenced.name, parent);
+    assert_eq!(key.referenced_columns, ["tenant", "id"]);
+    assert_eq!(key.on_delete.as_deref(), Some("CASCADE"));
+    let ddl = structure.ddl.as_deref().unwrap();
+    assert!(ddl.contains(child), "{ddl}");
+}
+
+fn assert_view_structure(structure: &TableStructure, view: &str) {
+    assert_eq!(structure.kind, ObjectKind::View);
+    let columns: Vec<&str> = structure.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["tenant", "code"]);
+    let ddl = structure.ddl.as_deref().unwrap();
+    assert!(ddl.contains(view), "{ddl}");
+}
+
+async fn run_ddl(driver: &MssqlDriver, sql: &str) {
+    driver.execute_query(sql, &tempdb(10)).await.unwrap();
+}
+
+#[tokio::test]
+async fn structure_reports_columns_indexes_foreign_keys_and_ddl() {
+    let Some(config) = env_config() else { return };
+    let driver = MssqlDriver::new(config).unwrap();
+    let drops = [
+        "DROP VIEW IF EXISTS dbo.tabula_struct_view",
+        "DROP TABLE IF EXISTS dbo.tabula_struct_child",
+        "DROP TABLE IF EXISTS dbo.tabula_struct_parent",
+    ];
+    for sql in drops {
+        run_ddl(&driver, sql).await;
+    }
+    run_ddl(
+        &driver,
+        "CREATE TABLE dbo.tabula_struct_parent (id int NOT NULL, tenant int NOT NULL, \
+         CONSTRAINT pk_tabula_struct_parent PRIMARY KEY (tenant, id))",
+    )
+    .await;
+    run_ddl(
+        &driver,
+        "CREATE TABLE dbo.tabula_struct_child (tenant int NOT NULL, seq int NOT NULL, \
+         parent_id int NOT NULL, code varchar(20) NOT NULL, \
+         CONSTRAINT pk_tabula_struct_child PRIMARY KEY (tenant, seq), \
+         CONSTRAINT fk_tabula_struct_child FOREIGN KEY (tenant, parent_id) \
+         REFERENCES dbo.tabula_struct_parent (tenant, id) ON DELETE CASCADE)",
+    )
+    .await;
+    run_ddl(
+        &driver,
+        "CREATE UNIQUE INDEX tabula_struct_child_code ON dbo.tabula_struct_child (code)",
+    )
+    .await;
+    run_ddl(
+        &driver,
+        "CREATE VIEW dbo.tabula_struct_view AS SELECT tenant, code FROM dbo.tabula_struct_child",
+    )
+    .await;
+    let child = driver
+        .get_structure(&table_ref("tabula_struct_child"))
+        .await;
+    let view = driver.get_structure(&table_ref("tabula_struct_view")).await;
+    for sql in drops {
+        run_ddl(&driver, sql).await;
+    }
+    let child = child.unwrap();
+    assert_child_structure(&child, "tabula_struct_child", "tabula_struct_parent");
+    assert_view_structure(&view.unwrap(), "tabula_struct_view");
+    let ddl = child.ddl.as_deref().unwrap();
+    assert!(ddl.contains("varchar(20) NOT NULL"), "{ddl}");
+    assert!(ddl.contains("PRIMARY KEY ([tenant], [seq])"), "{ddl}");
 }

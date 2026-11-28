@@ -21,7 +21,15 @@ export interface DataViewTabState {
   object: ObjectRef;
 }
 
-export type WorkspaceTab = SqlEditorTabState | DataViewTabState;
+export interface StructureTabState {
+  id: string;
+  kind: "structure";
+  title: string;
+  connectionId: string;
+  object: ObjectRef;
+}
+
+export type WorkspaceTab = SqlEditorTabState | DataViewTabState | StructureTabState;
 
 export interface TabsState {
   tabs: WorkspaceTab[];
@@ -39,6 +47,7 @@ export type TabsAction =
       initialSql?: string;
     }
   | { type: "openData"; id: string; connectionId: string; object: ObjectRef }
+  | { type: "openStructure"; id: string; connectionId: string; object: ObjectRef }
   | { type: "openSaved"; id: string; saved: SavedQuery }
   | { type: "bindSaved"; tabId: string; saved: SavedQuery; dirty: boolean }
   | { type: "renameSaved"; savedQueryId: string; name: string }
@@ -206,6 +215,23 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
       };
       return { ...state, tabs: [...state.tabs, tab], activeId: tab.id };
     }
+    case "openStructure": {
+      const existing = state.tabs.find(
+        (tab) =>
+          tab.kind === "structure" &&
+          tab.connectionId === action.connectionId &&
+          sameObject(tab.object, action.object),
+      );
+      if (existing) return { ...state, activeId: existing.id };
+      const tab: StructureTabState = {
+        id: action.id,
+        kind: "structure",
+        title: `${objectLabel(action.object)} · Structure`,
+        connectionId: action.connectionId,
+        object: action.object,
+      };
+      return { ...state, tabs: [...state.tabs, tab], activeId: tab.id };
+    }
     case "close":
       return withoutTabs(state, (tab) => tab.id !== action.id);
     case "closeConnection":
@@ -252,4 +278,8 @@ export function openSavedTab(saved: SavedQuery): TabsAction {
 
 export function openDataTab(connectionId: string, object: ObjectRef): TabsAction {
   return { type: "openData", id: crypto.randomUUID(), connectionId, object };
+}
+
+export function openStructureTab(connectionId: string, object: ObjectRef): TabsAction {
+  return { type: "openStructure", id: crypto.randomUUID(), connectionId, object };
 }

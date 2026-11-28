@@ -103,6 +103,35 @@ describe("runCommand", () => {
     expect(editorHandleCount()).toBe(0);
   });
 
+  it("opens the structure of the active data tab and ignores sql tabs", () => {
+    const orders = { database: "shop", schema: null, name: "orders" };
+    const dataTabs = tabsReducer(initialTabsState, {
+      type: "openData",
+      id: "d",
+      connectionId: "c1",
+      object: orders,
+    });
+    const withData = makeContext({ tabs: dataTabs });
+    setCommandContext(withData.ctx);
+    runCommand("view.structure");
+    expect(withData.dispatched).toHaveLength(1);
+    expect(withData.dispatched[0]).toMatchObject({
+      type: "openStructure",
+      connectionId: "c1",
+      object: orders,
+    });
+    const sqlTabs = tabsReducer(initialTabsState, {
+      type: "openSql",
+      id: "a",
+      connectionId: "c1",
+      database: null,
+    });
+    const withSql = makeContext({ tabs: sqlTabs });
+    setCommandContext(withSql.ctx);
+    runCommand("view.structure");
+    expect(withSql.dispatched).toEqual([]);
+  });
+
   it("runs per-connection commands", () => {
     const { ctx, dispatched } = makeContext({
       connections: [

@@ -65,6 +65,31 @@ export interface ColumnInfo {
   primaryKey: boolean;
 }
 
+export interface IndexInfo {
+  name: string;
+  columns: string[];
+  unique: boolean;
+  primary: boolean;
+}
+
+export interface ForeignKeyInfo {
+  name: string;
+  columns: string[];
+  referenced: ObjectRef;
+  referencedColumns: string[];
+  onUpdate: string | null;
+  onDelete: string | null;
+}
+
+export interface TableStructure {
+  object: ObjectRef;
+  kind: ObjectKind;
+  columns: ColumnInfo[];
+  indexes: IndexInfo[];
+  foreignKeys: ForeignKeyInfo[];
+  ddl: string | null;
+}
+
 export interface ResultColumn {
   name: string;
   dataType: string;

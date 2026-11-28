@@ -1,6 +1,6 @@
 use tauri::State;
 
-use crate::db::types::{ColumnInfo, DatabaseInfo, DbObject, ObjectRef};
+use crate::db::types::{ColumnInfo, DatabaseInfo, DbObject, ObjectRef, TableStructure};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
@@ -51,6 +51,19 @@ pub async fn get_tables(
         .driver(&connection_id)
         .await?
         .get_tables(&database)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_structure(
+    state: State<'_, AppState>,
+    connection_id: String,
+    object: ObjectRef,
+) -> AppResult<TableStructure> {
+    state
+        .driver(&connection_id)
+        .await?
+        .get_structure(&object)
         .await
 }
 

@@ -7,6 +7,7 @@ use tabula_lib::db::driver::DatabaseDriver;
 use tabula_lib::db::mysql::MySqlDriver;
 use tabula_lib::db::types::{
     ColumnKind, ConnectionConfig, Engine, ObjectKind, ObjectRef, Page, QueryOptions, SslMode,
+    TableStructure,
 };
 use tabula_lib::db::value::Value;
 use tabula_lib::error::AppError;
@@ -404,4 +405,106 @@ async fn search_finds_tables_views_and_escapes_wildcards() {
         driver.execute_query(&sql, &opts).await.unwrap();
     }
     driver.close().await;
+}
+
+fn assert_child_structure(structure: &TableStructure, child: &str, parent: &str) {
+    assert_eq!(structure.kind, ObjectKind::Table);
+    let columns: Vec<&str> = structure.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["tenant", "seq", "parent_id", "code"]);
+    let keys: Vec<&str> = structure
+        .columns
+        .iter()
+        .filter(|c| c.primary_key)
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(keys, ["tenant", "seq"]);
+    let primary = structure.indexes.iter().find(|i| i.primary).unwrap();
+    assert!(primary.unique);
+    assert_eq!(primary.columns, ["tenant", "seq"]);
+    let unique = structure
+        .indexes
+        .iter()
+        .find(|i| !i.primary && i.columns == ["code"])
+        .unwrap();
+    assert!(unique.unique);
+    assert_eq!(structure.foreign_keys.len(), 1);
+    let key = &structure.foreign_keys[0];
+    assert_eq!(key.columns, ["tenant", "parent_id"]);
+    assert_eq!(key.referenced.name, parent);
+    assert_eq!(key.referenced_columns, ["tenant", "id"]);
+    assert_eq!(key.on_delete.as_deref(), Some("CASCADE"));
+    let ddl = structure.ddl.as_deref().unwrap();
+    assert!(ddl.contains(child), "{ddl}");
+}
+
+fn assert_view_structure(structure: &TableStructure, view: &str) {
+    assert_eq!(structure.kind, ObjectKind::View);
+    let columns: Vec<&str> = structure.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["tenant", "code"]);
+    let ddl = structure.ddl.as_deref().unwrap();
+    assert!(ddl.contains(view), "{ddl}");
+}
+
+async fn run_ddl(driver: &MySqlDriver, database: &str, sql: &str) {
+    driver
+        .execute_query(sql, &options(database, 10))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn structure_reports_columns_indexes_foreign_keys_and_ddl() {
+    let Some(fixture) = fixture() else { return };
+    let driver = MySqlDriver::new(fixture.config).unwrap();
+    let db = fixture.database;
+    let drops = [
+        "DROP VIEW IF EXISTS tabula_struct_view",
+        "DROP TABLE IF EXISTS tabula_struct_child",
+        "DROP TABLE IF EXISTS tabula_struct_parent",
+    ];
+    for sql in drops {
+        run_ddl(&driver, &db, sql).await;
+    }
+    run_ddl(
+        &driver,
+        &db,
+        "CREATE TABLE tabula_struct_parent (id int NOT NULL, tenant int NOT NULL, \
+         PRIMARY KEY (tenant, id))",
+    )
+    .await;
+    run_ddl(
+        &driver,
+        &db,
+        "CREATE TABLE tabula_struct_child (tenant int NOT NULL, seq int NOT NULL, \
+         parent_id int NOT NULL, code varchar(20) NOT NULL, PRIMARY KEY (tenant, seq), \
+         UNIQUE KEY tabula_struct_child_code (code), \
+         CONSTRAINT tabula_struct_child_fk FOREIGN KEY (tenant, parent_id) \
+         REFERENCES tabula_struct_parent (tenant, id) ON DELETE CASCADE)",
+    )
+    .await;
+    run_ddl(
+        &driver,
+        &db,
+        "CREATE VIEW tabula_struct_view AS SELECT tenant, code FROM tabula_struct_child",
+    )
+    .await;
+    let child = driver
+        .get_structure(&object(&db, "tabula_struct_child"))
+        .await;
+    let view = driver
+        .get_structure(&object(&db, "tabula_struct_view"))
+        .await;
+    let missing = driver
+        .get_structure(&object(&db, "tabula_struct_gone"))
+        .await;
+    for sql in drops {
+        run_ddl(&driver, &db, sql).await;
+    }
+    assert_child_structure(
+        &child.unwrap(),
+        "tabula_struct_child",
+        "tabula_struct_parent",
+    );
+    assert_view_structure(&view.unwrap(), "tabula_struct_view");
+    assert!(matches!(missing, Err(AppError::NotFound(_))));
 }
