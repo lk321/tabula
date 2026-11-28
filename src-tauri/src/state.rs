@@ -2,12 +2,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex as StdMutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::db::driver::{SharedDriver, create_driver};
-use crate::db::types::{ConnectionConfig, Engine};
+use crate::db::types::{ConnectionConfig, Engine, TransactionInfo};
 use crate::error::{AppError, AppResult};
 use crate::history::HistoryStore;
 use crate::saved_queries::SavedQueryStore;
@@ -16,6 +17,83 @@ use crate::ssh::{KnownHosts, Tunnel};
 use crate::storage::{self, ConnectionStore};
 
 type RunningMap = HashMap<String, (u64, CancellationToken)>;
+
+pub const SESSION_IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+struct SessionEntry {
+    connection_id: String,
+    touched: Instant,
+}
+
+#[derive(Default)]
+pub struct SessionRegistry {
+    entries: HashMap<String, SessionEntry>,
+}
+
+impl SessionRegistry {
+    pub fn register(&mut self, id: &str, connection_id: &str, now: Instant) {
+        self.entries.insert(
+            id.to_owned(),
+            SessionEntry {
+                connection_id: connection_id.to_owned(),
+                touched: now,
+            },
+        );
+    }
+
+    pub fn touch(&mut self, id: &str, now: Instant) -> Option<String> {
+        let entry = self.entries.get_mut(id)?;
+        entry.touched = now;
+        Some(entry.connection_id.clone())
+    }
+
+    pub fn connection_of(&self, id: &str) -> Option<String> {
+        self.entries
+            .get(id)
+            .map(|entry| entry.connection_id.clone())
+    }
+
+    pub fn remove(&mut self, id: &str) -> Option<String> {
+        self.entries.remove(id).map(|entry| entry.connection_id)
+    }
+
+    pub fn take_connection(&mut self, connection_id: &str) -> Vec<String> {
+        let ids: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.connection_id == connection_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            self.entries.remove(id);
+        }
+        ids
+    }
+
+    pub fn take_expired(&mut self, now: Instant, limit: Duration) -> Vec<(String, String)> {
+        let expired: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| now.duration_since(entry.touched) > limit)
+            .map(|(id, _)| id.clone())
+            .collect();
+        expired
+            .into_iter()
+            .filter_map(|id| {
+                let connection_id = self.entries.remove(&id)?.connection_id;
+                Some((id, connection_id))
+            })
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
 
 struct LiveConnection {
     driver: SharedDriver,
@@ -39,6 +117,7 @@ pub struct AppState {
     drivers: Mutex<HashMap<String, LiveConnection>>,
     pub known_hosts: Arc<KnownHosts>,
     pub running: StdMutex<RunningMap>,
+    sessions: StdMutex<SessionRegistry>,
     next_ticket: AtomicU64,
     pub keyring_service: String,
 }
@@ -60,6 +139,7 @@ impl AppState {
             drivers: Mutex::new(HashMap::new()),
             known_hosts: Arc::new(known_hosts),
             running: StdMutex::new(HashMap::new()),
+            sessions: StdMutex::new(SessionRegistry::default()),
             next_ticket: AtomicU64::new(0),
             keyring_service,
         }
@@ -164,7 +244,83 @@ impl AppState {
         })
     }
 
+    fn sessions_lock(&self) -> MutexGuard<'_, SessionRegistry> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn live_driver(&self, id: &str) -> Option<SharedDriver> {
+        self.drivers
+            .lock()
+            .await
+            .get(id)
+            .map(|live| live.driver.clone())
+    }
+
+    pub async fn begin_transaction(
+        &self,
+        connection_id: &str,
+        database: Option<&str>,
+    ) -> AppResult<TransactionInfo> {
+        let driver = self.driver(connection_id).await?;
+        let id = driver.begin_session(database).await?;
+        self.sessions_lock()
+            .register(&id, connection_id, Instant::now());
+        Ok(driver
+            .session_info(&id)
+            .unwrap_or_else(|| TransactionInfo::closed(&id)))
+    }
+
+    pub async fn touch_transaction(&self, id: &str) -> Option<SharedDriver> {
+        let connection_id = self.sessions_lock().touch(id, Instant::now())?;
+        self.live_driver(&connection_id).await
+    }
+
+    pub async fn transaction_info(&self, id: &str) -> TransactionInfo {
+        let connection_id = self.sessions_lock().connection_of(id);
+        let driver = match connection_id {
+            Some(connection_id) => self.live_driver(&connection_id).await,
+            None => None,
+        };
+        match driver {
+            Some(driver) => driver
+                .session_info(&id.to_owned())
+                .unwrap_or_else(|| TransactionInfo::closed(id)),
+            None => TransactionInfo::closed(id),
+        }
+    }
+
+    pub async fn end_transaction(&self, id: &str, commit: bool) -> AppResult<TransactionInfo> {
+        let connection_id = self.sessions_lock().remove(id);
+        let driver = match connection_id {
+            Some(connection_id) => self.live_driver(&connection_id).await,
+            None => None,
+        };
+        let Some(driver) = driver else {
+            return Ok(TransactionInfo::closed(id));
+        };
+        driver.end_session(&id.to_owned(), commit).await?;
+        Ok(TransactionInfo::closed(id))
+    }
+
+    pub async fn reap_idle(&self, limit: Duration) -> usize {
+        let expired = self.sessions_lock().take_expired(Instant::now(), limit);
+        let count = expired.len();
+        for (id, connection_id) in expired {
+            if let Some(driver) = self.live_driver(&connection_id).await {
+                let _ = driver.end_session(&id, false).await;
+            }
+        }
+        count
+    }
+
     pub async fn evict(&self, id: &str) {
+        let ended = self.sessions_lock().take_connection(id);
+        let driver = self.live_driver(id).await;
+        if let Some(driver) = driver {
+            for session in ended {
+                let _ = driver.end_session(&session, false).await;
+            }
+        }
         let removed = self.drivers.lock().await.remove(id);
         if let Some(live) = removed {
             live.close().await;
@@ -205,6 +361,47 @@ mod tests {
             AppState::new(store, saved, history, session, hosts, "test".to_owned()),
             dir,
         )
+    }
+
+    #[test]
+    fn registry_removes_sessions_of_an_evicted_connection() {
+        let mut registry = SessionRegistry::default();
+        let now = Instant::now();
+        registry.register("s1", "c1", now);
+        registry.register("s2", "c1", now);
+        registry.register("s3", "c2", now);
+        let mut ended = registry.take_connection("c1");
+        ended.sort();
+        assert_eq!(ended, vec!["s1".to_owned(), "s2".to_owned()]);
+        assert_eq!(registry.len(), 1);
+        assert_eq!(registry.remove("s3").as_deref(), Some("c2"));
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn registry_expires_only_idle_sessions_and_touch_renews() {
+        let mut registry = SessionRegistry::default();
+        let start = Instant::now();
+        registry.register("old", "c1", start);
+        registry.register("renewed", "c1", start);
+        let later = start + Duration::from_secs(40);
+        assert_eq!(registry.touch("renewed", later).as_deref(), Some("c1"));
+        assert!(registry.touch("missing", later).is_none());
+        let expired = registry.take_expired(later, Duration::from_secs(30));
+        assert_eq!(expired, vec![("old".to_owned(), "c1".to_owned())]);
+        assert_eq!(registry.len(), 1);
+        assert_eq!(
+            registry.take_expired(later, Duration::from_secs(30)),
+            vec![]
+        );
+    }
+
+    #[tokio::test]
+    async fn ending_an_unknown_transaction_is_idempotent() {
+        let (state, _dir) = state();
+        let info = state.end_transaction("ghost", false).await.unwrap();
+        assert_eq!(info.state, crate::db::types::TransactionState::Closed);
+        assert_eq!(state.reap_idle(SESSION_IDLE_LIMIT).await, 0);
     }
 
     #[test]

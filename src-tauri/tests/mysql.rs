@@ -698,3 +698,252 @@ fn ids(set: &tabula_lib::db::types::ResultSet) -> Vec<i64> {
         .map(|row| serde_json::to_value(&row[0]).unwrap().as_i64().unwrap())
         .collect()
 }
+async fn visible_rows(driver: &MySqlDriver, database: &str, table: &str) -> usize {
+    let sql = format!("SELECT id FROM {table}");
+    let sets = driver
+        .execute_query(&sql, &options(database, 100))
+        .await
+        .unwrap();
+    sets[0].rows.len()
+}
+
+fn in_transaction(database: &str, id: &str, token: &CancellationToken) -> QueryOptions {
+    QueryOptions {
+        transaction_id: Some(id.to_owned()),
+        cancel: token.clone(),
+        ..options(database, 100)
+    }
+}
+
+async fn transactional_table(driver: &MySqlDriver, database: &str) -> String {
+    let table = unique_table();
+    driver
+        .execute_query(
+            &format!("CREATE TABLE {table} (id INT PRIMARY KEY) ENGINE=InnoDB"),
+            &options(database, 10),
+        )
+        .await
+        .unwrap();
+    table
+}
+
+#[tokio::test]
+async fn manual_transaction_is_isolated_until_commit() {
+    let Some(fixture) = fixture() else { return };
+    let driver = MySqlDriver::new(fixture.config).unwrap();
+    let db = fixture.database;
+    let table = transactional_table(&driver, &db).await;
+    let token = CancellationToken::new();
+    let id = driver.begin_session(Some(&db)).await.unwrap();
+    driver
+        .execute_query(
+            &format!("INSERT INTO {table} VALUES (1)"),
+            &in_transaction(&db, &id, &token),
+        )
+        .await
+        .unwrap();
+    assert_eq!(driver.session_info(&id).unwrap().statements, 1);
+    assert_eq!(visible_rows(&driver, &db, &table).await, 0);
+    driver.end_session(&id, true).await.unwrap();
+    assert!(driver.session_info(&id).is_none());
+    assert_eq!(visible_rows(&driver, &db, &table).await, 1);
+    let id = driver.begin_session(Some(&db)).await.unwrap();
+    driver
+        .execute_query(
+            &format!("INSERT INTO {table} VALUES (2)"),
+            &in_transaction(&db, &id, &token),
+        )
+        .await
+        .unwrap();
+    driver.end_session(&id, false).await.unwrap();
+    assert_eq!(visible_rows(&driver, &db, &table).await, 1);
+    let ended = driver
+        .execute_query("SELECT 1", &in_transaction(&db, &id, &token))
+        .await;
+    assert!(matches!(ended, Err(AppError::Query(_))));
+    driver
+        .execute_query(&format!("DROP TABLE {table}"), &options(&db, 10))
+        .await
+        .unwrap();
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn cancel_inside_transaction_keeps_it_usable() {
+    let Some(fixture) = fixture() else { return };
+    let driver = Arc::new(MySqlDriver::new(fixture.config).unwrap());
+    let db = fixture.database;
+    let table = transactional_table(&driver, &db).await;
+    let id = driver.begin_session(Some(&db)).await.unwrap();
+    driver
+        .execute_query(
+            &format!("INSERT INTO {table} VALUES (1)"),
+            &in_transaction(&db, &id, &CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    let token = CancellationToken::new();
+    let opts = in_transaction(&db, &id, &token);
+    let runner = Arc::clone(&driver);
+    let handle = tokio::spawn(async move { runner.execute_query("SELECT SLEEP(30)", &opts).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    token.cancel();
+    assert!(matches!(handle.await.unwrap(), Err(AppError::Cancelled(_))));
+    assert!(driver.session_info(&id).is_some());
+    let sets = driver
+        .execute_query(
+            &format!("SELECT id FROM {table}"),
+            &in_transaction(&db, &id, &CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sets[0].rows.len(), 1);
+    driver.end_session(&id, false).await.unwrap();
+    assert_eq!(visible_rows(&driver, &db, &table).await, 0);
+    driver
+        .execute_query(&format!("DROP TABLE {table}"), &options(&db, 10))
+        .await
+        .unwrap();
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn closing_the_driver_rolls_back_open_transactions() {
+    let Some(fixture) = fixture() else { return };
+    let driver = MySqlDriver::new(fixture.config.clone()).unwrap();
+    let db = fixture.database;
+    let table = transactional_table(&driver, &db).await;
+    let id = driver.begin_session(Some(&db)).await.unwrap();
+    driver
+        .execute_query(
+            &format!("INSERT INTO {table} VALUES (1)"),
+            &in_transaction(&db, &id, &CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    driver.close().await;
+    assert!(driver.session_info(&id).is_none());
+    let fresh = MySqlDriver::new(fixture.config).unwrap();
+    assert_eq!(visible_rows(&fresh, &db, &table).await, 0);
+    fresh
+        .execute_query(&format!("DROP TABLE {table}"), &options(&db, 10))
+        .await
+        .unwrap();
+    fresh.close().await;
+}
+
+#[tokio::test]
+async fn deadlock_victim_session_is_closed_and_survivor_stays_open() {
+    let Some(fixture) = fixture() else { return };
+    let driver = Arc::new(MySqlDriver::new(fixture.config).unwrap());
+    let db = fixture.database;
+    let table = transactional_table(&driver, &db).await;
+    driver
+        .execute_query(
+            &format!("INSERT INTO {table} VALUES (1), (2)"),
+            &options(&db, 10),
+        )
+        .await
+        .unwrap();
+    let a = driver.begin_session(Some(&db)).await.unwrap();
+    let b = driver.begin_session(Some(&db)).await.unwrap();
+    let token = CancellationToken::new();
+    let update = |id: &str, row: u32| {
+        let sql = format!("UPDATE {table} SET id = id WHERE id = {row}");
+        let opts = in_transaction(&db, id, &token);
+        let runner = Arc::clone(&driver);
+        async move { runner.execute_query(&sql, &opts).await }
+    };
+    update(&a, 1).await.unwrap();
+    update(&b, 2).await.unwrap();
+    let first = tokio::spawn(update(&a, 2));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let second = tokio::spawn(update(&b, 1));
+    let results = [first.await.unwrap(), second.await.unwrap()];
+    assert_eq!(results.iter().filter(|result| result.is_err()).count(), 1);
+    let (victim, survivor) = if results[0].is_err() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    assert!(driver.session_info(victim).is_none());
+    assert!(driver.session_info(survivor).is_some());
+    let refused = driver
+        .execute_query("SELECT 1", &in_transaction(&db, victim, &token))
+        .await;
+    assert!(refused.is_err());
+    driver.end_session(survivor, false).await.unwrap();
+    driver
+        .execute_query(&format!("DROP TABLE {table}"), &options(&db, 10))
+        .await
+        .unwrap();
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn typed_control_and_implicit_commit_statements_are_rejected() {
+    let Some(fixture) = fixture() else { return };
+    let driver = MySqlDriver::new(fixture.config).unwrap();
+    let db = fixture.database;
+    let table = transactional_table(&driver, &db).await;
+    let id = driver.begin_session(Some(&db)).await.unwrap();
+    let token = CancellationToken::new();
+    for (sql, needle) in [
+        ("COMMIT", "Commit and Rollback buttons"),
+        ("ROLLBACK", "Commit and Rollback buttons"),
+        ("BEGIN", "Commit and Rollback buttons"),
+        ("SET autocommit = 1", "Commit and Rollback buttons"),
+        ("CREATE TABLE tabula_never (a INT)", "implicitly"),
+        ("TRUNCATE TABLE tabula_never", "implicitly"),
+    ] {
+        let batch = format!("INSERT INTO {table} VALUES (9); {sql}");
+        let rejected = driver
+            .execute_query(&batch, &in_transaction(&db, &id, &token))
+            .await;
+        assert!(rejected.unwrap_err().to_string().contains(needle), "{sql}");
+    }
+    assert!(driver.session_info(&id).is_some());
+    driver.end_session(&id, true).await.unwrap();
+    assert_eq!(visible_rows(&driver, &db, &table).await, 0);
+    driver
+        .execute_query(&format!("DROP TABLE {table}"), &options(&db, 10))
+        .await
+        .unwrap();
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn rollback_to_savepoint_keeps_the_transaction() {
+    let Some(fixture) = fixture() else { return };
+    let driver = MySqlDriver::new(fixture.config).unwrap();
+    let db = fixture.database;
+    let table = transactional_table(&driver, &db).await;
+    let id = driver.begin_session(Some(&db)).await.unwrap();
+    let token = CancellationToken::new();
+    let run = |sql: String| {
+        let opts = in_transaction(&db, &id, &token);
+        let driver = &driver;
+        async move { driver.execute_query(&sql, &opts).await }
+    };
+    run(format!("INSERT INTO {table} VALUES (1)"))
+        .await
+        .unwrap();
+    run("SAVEPOINT s1".to_owned()).await.unwrap();
+    assert!(
+        run(format!("INSERT INTO {table} VALUES (1)"))
+            .await
+            .is_err()
+    );
+    assert!(driver.session_info(&id).is_some());
+    run("ROLLBACK TO SAVEPOINT s1".to_owned()).await.unwrap();
+    run(format!("INSERT INTO {table} VALUES (2)"))
+        .await
+        .unwrap();
+    driver.end_session(&id, false).await.unwrap();
+    assert_eq!(visible_rows(&driver, &db, &table).await, 0);
+    driver
+        .execute_query(&format!("DROP TABLE {table}"), &options(&db, 10))
+        .await
+        .unwrap();
+    driver.close().await;
+}

@@ -293,6 +293,33 @@ impl ResultSet {
 pub struct QueryOutcome {
     pub results: Vec<ResultSet>,
     pub elapsed_ms: u64,
+    pub transaction: Option<TransactionInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransactionState {
+    Open,
+    Aborted,
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionInfo {
+    pub id: String,
+    pub state: TransactionState,
+    pub statements: u32,
+}
+
+impl TransactionInfo {
+    pub fn closed(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            state: TransactionState::Closed,
+            statements: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -304,6 +331,8 @@ pub struct QueryOptions {
     pub query_id: String,
     #[serde(default)]
     pub confirmed: bool,
+    #[serde(default)]
+    pub transaction_id: Option<String>,
     #[serde(skip)]
     pub cancel: CancellationToken,
 }
@@ -348,6 +377,7 @@ pub struct Capabilities {
     pub query_language: QueryLanguage,
     pub filter_bar: bool,
     pub structure: bool,
+    pub transactions: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -456,10 +486,11 @@ mod tests {
             query_language: QueryLanguage::Mongo,
             filter_bar: true,
             structure: false,
+            transactions: false,
         };
         assert_eq!(
             serde_json::to_value(caps).unwrap(),
-            serde_json::json!({"queryLanguage": "mongo", "filterBar": true, "structure": false})
+            serde_json::json!({"queryLanguage": "mongo", "filterBar": true, "structure": false, "transactions": false})
         );
     }
 

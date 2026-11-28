@@ -13,17 +13,22 @@ use bb8::{ManageConnection, Pool, PooledConnection, RunError};
 use self::metadata::{
     list_databases, list_objects, load_columns, primary_key_columns, quote_ident, search_objects,
 };
-use self::pool::{Failures, MssqlClient, TiberiusManager, build_config, build_pool, describe};
+use self::pool::{
+    Failures, MssqlClient, MssqlConn, TiberiusManager, build_config, build_pool, describe,
+};
 use self::query::{last_row_count, query_error, run_batch, use_database};
-use crate::db::driver::DatabaseDriver;
+use crate::db::driver::{DatabaseDriver, Session, SessionId, SessionMap, session_ended};
 use crate::db::rowquery::{Flavor, RowQuery, SqlSpec, count_from, count_sql, select_sql};
+use crate::db::session_guard::{SessionFlavor, check_session_sql};
 use crate::db::types::{
     ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page, QueryOptions, ResultSet,
-    ServerInfo, TableStructure,
+    ServerInfo, TableStructure, TransactionInfo,
 };
 use crate::error::{AppError, AppResult};
 
 const KILL_TIMEOUT: Duration = Duration::from_secs(2);
+const COMMIT_SQL: &str = "WHILE @@TRANCOUNT > 0 COMMIT TRANSACTION; SET IMPLICIT_TRANSACTIONS OFF";
+const ROLLBACK_SQL: &str = "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; SET IMPLICIT_TRANSACTIONS OFF";
 const VERSION_SQL: &str = "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128))";
 
 pub struct MssqlDriver {
@@ -31,6 +36,7 @@ pub struct MssqlDriver {
     pool: Pool<TiberiusManager>,
     failures: Arc<Failures>,
     killer: TiberiusManager,
+    sessions: SessionMap<PooledConnection<'static, TiberiusManager>>,
 }
 
 impl MssqlDriver {
@@ -44,6 +50,7 @@ impl MssqlDriver {
             pool,
             failures,
             killer,
+            sessions: SessionMap::default(),
         })
     }
 
@@ -65,6 +72,66 @@ impl MssqlDriver {
         let _ = tokio::time::timeout(KILL_TIMEOUT, kill).await;
     }
 
+    async fn execute_in_session(
+        &self,
+        session: &Session<PooledConnection<'static, TiberiusManager>>,
+        sql: &str,
+        options: &QueryOptions,
+    ) -> (AppResult<Vec<ResultSet>>, bool) {
+        let mut conn = tokio::select! {
+            biased;
+            () = options.cancel.cancelled() => return (Err(AppError::cancelled()), false),
+            conn = session.lock_active() => match conn {
+                Ok(conn) => conn,
+                Err(error) => return (Err(error), false),
+            },
+        };
+        let spid = conn.spid();
+        let database = options
+            .database
+            .as_deref()
+            .or(self.default_database.as_deref());
+        let finished = {
+            let work = conn
+                .exclusive(async |client| run_query(client, database, sql, options.max_rows).await);
+            tokio::select! {
+                biased;
+                result = work => Some(result),
+                () = options.cancel.cancelled() => None,
+            }
+        };
+        if let Some(result) = finished {
+            if result.is_err() && !transaction_active(&mut conn).await {
+                session.mark_ended();
+                let _ = conn
+                    .exclusive(async |client| {
+                        client
+                            .simple_query(ROLLBACK_SQL)
+                            .await?
+                            .into_results()
+                            .await
+                    })
+                    .await;
+                return (result, true);
+            }
+            return (result, false);
+        }
+        session.mark_ended();
+        self.kill_session(spid).await;
+        (Err(AppError::cancelled()), true)
+    }
+
+    async fn checkout_owned(&self) -> AppResult<PooledConnection<'static, TiberiusManager>> {
+        let failed = self.failures.notify.notified();
+        tokio::select! {
+            result = self.pool.get_owned() => result.map_err(|error| match error {
+                RunError::User(inner) => AppError::connection(describe(&inner)),
+                RunError::TimedOut => AppError::connection("timed out waiting for a connection"),
+            }),
+            () = failed => Err(AppError::connection(self.failures.last())),
+        }
+    }
+
     async fn checkout(&self) -> AppResult<PooledConnection<'_, TiberiusManager>> {
         let failed = self.failures.notify.notified();
         tokio::select! {
@@ -74,6 +141,22 @@ impl MssqlDriver {
             }),
             () = failed => Err(AppError::connection(self.failures.last())),
         }
+    }
+}
+
+async fn transaction_active(conn: &mut MssqlConn) -> bool {
+    let count = conn
+        .exclusive(async |client| {
+            client
+                .simple_query("SELECT CAST(@@TRANCOUNT AS int)")
+                .await?
+                .into_row()
+                .await
+        })
+        .await;
+    match count {
+        Ok(Some(row)) => row.try_get::<i32, _>(0).ok().flatten().unwrap_or(0) > 0,
+        _ => false,
     }
 }
 
@@ -153,6 +236,17 @@ impl DatabaseDriver for MssqlDriver {
         if options.cancel.is_cancelled() {
             return Err(AppError::cancelled());
         }
+        if let Some(id) = &options.transaction_id {
+            check_session_sql(sql, self.dialect(), SessionFlavor::Mssql)?;
+            let session = self.sessions.get(id)?;
+            let (result, broken) = self.execute_in_session(&session, sql, options).await;
+            if broken {
+                self.sessions.remove(id);
+            } else {
+                session.record(&result, false);
+            }
+            return result;
+        }
         let mut conn = tokio::select! {
             biased;
             () = options.cancel.cancelled() => return Err(AppError::cancelled()),
@@ -225,7 +319,53 @@ impl DatabaseDriver for MssqlDriver {
         .await
     }
 
-    async fn close(&self) {}
+    async fn begin_session(&self, _database: Option<&str>) -> AppResult<SessionId> {
+        let mut conn = self.checkout_owned().await?;
+        conn.exclusive(async |client| {
+            client
+                .simple_query("SET IMPLICIT_TRANSACTIONS ON; BEGIN TRANSACTION")
+                .await?
+                .into_results()
+                .await
+        })
+        .await
+        .map_err(query_error)?;
+        Ok(self.sessions.insert(conn))
+    }
+
+    async fn end_session(&self, id: &SessionId, commit: bool) -> AppResult<()> {
+        let session = self.sessions.remove(id).ok_or_else(session_ended)?;
+        let mut conn = session.lock_for_end().await;
+        let statement = if commit { COMMIT_SQL } else { ROLLBACK_SQL };
+        let result = conn
+            .exclusive(async |client| client.simple_query(statement).await?.into_results().await)
+            .await;
+        if result.is_err() {
+            conn.poison();
+        }
+        result.map(|_| ()).map_err(query_error)
+    }
+
+    fn session_info(&self, id: &SessionId) -> Option<TransactionInfo> {
+        self.sessions.info(id)
+    }
+
+    async fn close(&self) {
+        for session in self.sessions.drain() {
+            if let Ok(mut conn) = tokio::time::timeout(KILL_TIMEOUT, session.lock_for_end()).await {
+                let _ = conn
+                    .exclusive(async |client| {
+                        client
+                            .simple_query(ROLLBACK_SQL)
+                            .await?
+                            .into_results()
+                            .await
+                    })
+                    .await;
+                conn.poison();
+            }
+        }
+    }
 }
 
 fn sql_spec<'a>(

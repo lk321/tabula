@@ -1,6 +1,7 @@
 import { DataViewTab } from "@/features/data-view/DataViewTab";
 import { StructureTab } from "@/features/structure/StructureTab";
 import { SqlEditorTab } from "@/features/sql-editor/SqlEditorTab";
+import { RollbackPromptDialog } from "@/features/transactions/RollbackPromptDialog";
 
 import { DiscardChangesDialog } from "./DiscardChangesDialog";
 import { EmptyState } from "./EmptyState";
@@ -24,6 +25,7 @@ export function Workspace() {
         ))}
       </div>
       <DiscardChangesDialog />
+      <RollbackPromptDialog />
     </div>
   );
 }

@@ -13,17 +13,20 @@ use mysql_async::{
 use std::time::Duration;
 
 use self::convert::{convert_value, result_column};
-use crate::db::driver::DatabaseDriver;
+use crate::db::driver::{DatabaseDriver, Session, SessionId, SessionMap, session_ended};
 use crate::db::rowquery::{Flavor, RowQuery, SqlSpec, count_from, count_sql, select_sql};
+use crate::db::session_guard::{SessionFlavor, check_session_sql};
 use crate::db::types::{
     ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page, QueryOptions, ResultSet,
-    ServerInfo, SslFiles, SslMode, TableStructure,
+    ServerInfo, SslFiles, SslMode, TableStructure, TransactionInfo,
 };
 use crate::error::{AppError, AppResult};
 
 pub struct MySqlDriver {
     pool: Pool,
     opts: Opts,
+    sessions: SessionMap<Conn>,
+    rollback_on_timeout: tokio::sync::OnceCell<bool>,
 }
 
 impl MySqlDriver {
@@ -51,7 +54,67 @@ impl MySqlDriver {
         Ok(Self {
             pool: Pool::new(opts.clone()),
             opts,
+            sessions: SessionMap::default(),
+            rollback_on_timeout: tokio::sync::OnceCell::new(),
         })
+    }
+
+    async fn rollback_on_timeout(&self) -> bool {
+        *self
+            .rollback_on_timeout
+            .get_or_init(|| async {
+                let Ok(mut conn) = self.pool.get_conn().await else {
+                    return false;
+                };
+                let flag: Option<i64> = conn
+                    .query_first("SELECT @@innodb_rollback_on_timeout")
+                    .await
+                    .ok()
+                    .flatten();
+                flag == Some(1)
+            })
+            .await
+    }
+
+    async fn execute_in_session(
+        &self,
+        session: &Session<Conn>,
+        sql: &str,
+        options: &QueryOptions,
+    ) -> (AppResult<Vec<ResultSet>>, bool) {
+        let mut conn = tokio::select! {
+            conn = session.lock_active() => match conn {
+                Ok(conn) => conn,
+                Err(error) => return (Err(error), false),
+            },
+            () = options.cancel.cancelled() => return (Err(AppError::cancelled()), false),
+        };
+        let connection_id = conn.id();
+        let (result, unsettled) = {
+            let batch = run_batch(&mut conn, sql, options);
+            tokio::pin!(batch);
+            tokio::select! {
+                result = &mut batch => (result, false),
+                () = options.cancel.cancelled() => {
+                    let killed = kill_query(&self.opts, connection_id).await;
+                    let settled =
+                        killed && tokio::time::timeout(KILL_GRACE, &mut batch).await.is_ok();
+                    (Err(AppError::cancelled()), !settled)
+                }
+            }
+        };
+        let lost = match &result {
+            Err(error) => rolled_back_by_error(error, self.rollback_on_timeout().await),
+            Ok(_) => false,
+        };
+        if unsettled || lost {
+            session.mark_ended();
+            if !unsettled {
+                let _ = conn.query_drop("SET autocommit = 1").await;
+            }
+            return (result, true);
+        }
+        (result, false)
     }
 
     async fn connection(&self) -> AppResult<Conn> {
@@ -102,6 +165,17 @@ impl DatabaseDriver for MySqlDriver {
     async fn execute_query(&self, sql: &str, options: &QueryOptions) -> AppResult<Vec<ResultSet>> {
         if options.cancel.is_cancelled() {
             return Err(AppError::cancelled());
+        }
+        if let Some(id) = &options.transaction_id {
+            check_session_sql(sql, self.dialect(), SessionFlavor::MySql)?;
+            let session = self.sessions.get(id)?;
+            let (result, broken) = self.execute_in_session(&session, sql, options).await;
+            if broken {
+                self.sessions.remove(id);
+            } else {
+                session.record(&result, false);
+            }
+            return result;
         }
         let mut conn = tokio::select! {
             conn = self.connection() => conn?,
@@ -155,9 +229,49 @@ impl DatabaseDriver for MySqlDriver {
         count_from(sets.first().and_then(|set| set.rows.first()?.first()))
     }
 
+    async fn begin_session(&self, database: Option<&str>) -> AppResult<SessionId> {
+        let mut conn = self.connection().await?;
+        if let Some(database) = database {
+            conn.query_drop(format!("USE {}", quote_ident(database)))
+                .await
+                .map_err(query_error)?;
+        }
+        conn.query_drop("SET autocommit = 0")
+            .await
+            .map_err(query_error)?;
+        conn.query_drop("START TRANSACTION")
+            .await
+            .map_err(query_error)?;
+        Ok(self.sessions.insert(conn))
+    }
+
+    async fn end_session(&self, id: &SessionId, commit: bool) -> AppResult<()> {
+        let session = self.sessions.remove(id).ok_or_else(session_ended)?;
+        let mut conn = session.lock_for_end().await;
+        let statement = if commit { "COMMIT" } else { "ROLLBACK" };
+        let result = conn.query_drop(statement).await.map_err(query_error);
+        let _ = conn.query_drop("SET autocommit = 1").await;
+        result
+    }
+
+    fn session_info(&self, id: &SessionId) -> Option<TransactionInfo> {
+        self.sessions.info(id)
+    }
+
     async fn close(&self) {
+        for session in self.sessions.drain() {
+            if let Ok(mut conn) = tokio::time::timeout(KILL_TIMEOUT, session.lock_for_end()).await {
+                let _ = conn.query_drop("ROLLBACK").await;
+                let _ = conn.query_drop("SET autocommit = 1").await;
+            }
+        }
         let _ = self.pool.clone().disconnect().await;
     }
+}
+
+fn rolled_back_by_error(error: &AppError, rollback_on_timeout: bool) -> bool {
+    let text = error.to_string();
+    text.contains("ERROR 1213:") || (rollback_on_timeout && text.contains("ERROR 1205:"))
 }
 
 const KILL_GRACE: Duration = Duration::from_secs(5);

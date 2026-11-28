@@ -158,6 +158,7 @@ export interface Capabilities {
   queryLanguage: QueryLanguage;
   filterBar: boolean;
   structure: boolean;
+  transactions: boolean;
 }
 
 export interface DocumentQuery {
@@ -166,9 +167,18 @@ export interface DocumentQuery {
   sort?: string | null;
 }
 
+export type TransactionState = "open" | "aborted" | "closed";
+
+export interface TransactionInfo {
+  id: string;
+  state: TransactionState;
+  statements: number;
+}
+
 export interface QueryOutcome {
   results: ResultSet[];
   elapsedMs: number;
+  transaction?: TransactionInfo | null;
 }
 
 export interface QueryOptions {
@@ -176,6 +186,7 @@ export interface QueryOptions {
   maxRows: number;
   queryId: string;
   confirmed: boolean;
+  transactionId?: string | null;
 }
 
 export type GuardKind =

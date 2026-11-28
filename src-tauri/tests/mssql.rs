@@ -858,3 +858,199 @@ fn ids(set: &tabula_lib::db::types::ResultSet) -> Vec<i64> {
         .map(|row| serde_json::to_value(&row[0]).unwrap().as_i64().unwrap())
         .collect()
 }
+fn tx_options(id: &str, token: &CancellationToken) -> QueryOptions {
+    QueryOptions {
+        transaction_id: Some(id.to_owned()),
+        cancel: token.clone(),
+        ..tempdb(100)
+    }
+}
+
+async fn visible_rows(driver: &MssqlDriver, table: &str) -> usize {
+    let sql = format!("SELECT id FROM dbo.{table} WITH (READPAST)");
+    let sets = driver.execute_query(&sql, &tempdb(100)).await.unwrap();
+    sets[0].rows.len()
+}
+
+async fn insert_in(driver: &MssqlDriver, id: &str, table: &str, value: u32) {
+    driver
+        .execute_query(
+            &format!("INSERT INTO dbo.{table} VALUES ({value})"),
+            &tx_options(id, &CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+}
+
+async fn make_table(driver: &MssqlDriver) -> String {
+    let table = unique_name("tx");
+    driver
+        .execute_query(
+            &format!("CREATE TABLE dbo.{table} (id INT PRIMARY KEY)"),
+            &tempdb(10),
+        )
+        .await
+        .unwrap();
+    table
+}
+
+async fn drop_table(driver: &MssqlDriver, table: &str) {
+    driver
+        .execute_query(&format!("DROP TABLE dbo.{table}"), &tempdb(10))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn manual_transaction_is_isolated_until_commit_and_rollback_discards() {
+    let Some(config) = env_config() else { return };
+    let driver = MssqlDriver::new(config.clone()).unwrap();
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(Some("tempdb")).await.unwrap();
+    insert_in(&driver, &id, &table, 1).await;
+    assert_eq!(driver.session_info(&id).unwrap().statements, 1);
+    assert_eq!(visible_rows(&driver, &table).await, 0);
+    driver.end_session(&id, true).await.unwrap();
+    assert!(driver.session_info(&id).is_none());
+    assert_eq!(visible_rows(&driver, &table).await, 1);
+    let id = driver.begin_session(Some("tempdb")).await.unwrap();
+    insert_in(&driver, &id, &table, 2).await;
+    driver.end_session(&id, false).await.unwrap();
+    assert_eq!(visible_rows(&driver, &table).await, 1);
+    let ended = driver
+        .execute_query("SELECT 1", &tx_options(&id, &CancellationToken::new()))
+        .await;
+    assert!(matches!(ended, Err(AppError::Query(_))));
+    drop_table(&driver, &table).await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn cancel_inside_transaction_then_rollback_leaves_connection_usable() {
+    let Some(config) = env_config() else { return };
+    let driver = Arc::new(MssqlDriver::new(config.clone()).unwrap());
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(Some("tempdb")).await.unwrap();
+    insert_in(&driver, &id, &table, 1).await;
+    let token = CancellationToken::new();
+    let opts = tx_options(&id, &token);
+    let runner = Arc::clone(&driver);
+    let handle = tokio::spawn(async move {
+        runner
+            .execute_query("WAITFOR DELAY '00:00:30'", &opts)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    token.cancel();
+    assert!(matches!(handle.await.unwrap(), Err(AppError::Cancelled(_))));
+    assert!(driver.session_info(&id).is_none());
+    driver.end_session(&id, false).await.ok();
+    assert!(driver.session_info(&id).is_none());
+    assert_eq!(visible_rows(&driver, &table).await, 0);
+    let again = driver.begin_session(Some("tempdb")).await.unwrap();
+    insert_in(&driver, &again, &table, 5).await;
+    driver.end_session(&again, true).await.unwrap();
+    assert_eq!(visible_rows(&driver, &table).await, 1);
+    drop_table(&driver, &table).await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn closing_the_driver_rolls_back_open_transactions() {
+    let Some(config) = env_config() else { return };
+    let driver = MssqlDriver::new(config.clone()).unwrap();
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(Some("tempdb")).await.unwrap();
+    insert_in(&driver, &id, &table, 1).await;
+    driver.close().await;
+    assert!(driver.session_info(&id).is_none());
+    let fresh = MssqlDriver::new(config.clone()).unwrap();
+    assert_eq!(visible_rows(&fresh, &table).await, 0);
+    drop_table(&fresh, &table).await;
+    fresh.close().await;
+}
+
+#[tokio::test]
+async fn xact_abort_error_closes_the_session() {
+    let Some(config) = env_config() else { return };
+    let driver = MssqlDriver::new(config).unwrap();
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(Some("tempdb")).await.unwrap();
+    insert_in(&driver, &id, &table, 1).await;
+    let failed = driver
+        .execute_query(
+            &format!("SET XACT_ABORT ON; INSERT INTO dbo.{table} VALUES (1)"),
+            &tx_options(&id, &CancellationToken::new()),
+        )
+        .await;
+    assert!(failed.is_err());
+    assert!(driver.session_info(&id).is_none());
+    let refused = driver
+        .execute_query("SELECT 1", &tx_options(&id, &CancellationToken::new()))
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(visible_rows(&driver, &table).await, 0);
+    drop_table(&driver, &table).await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn typed_transaction_control_is_rejected_and_nothing_runs() {
+    let Some(config) = env_config() else { return };
+    let driver = MssqlDriver::new(config).unwrap();
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(Some("tempdb")).await.unwrap();
+    for sql in [
+        "COMMIT",
+        "ROLLBACK TRAN",
+        "BEGIN TRAN",
+        "COMMIT TRANSACTION",
+    ] {
+        let batch = format!("INSERT INTO dbo.{table} VALUES (9)\n{sql}");
+        let rejected = driver
+            .execute_query(&batch, &tx_options(&id, &CancellationToken::new()))
+            .await;
+        assert!(
+            rejected
+                .unwrap_err()
+                .to_string()
+                .contains("Commit and Rollback buttons")
+        );
+    }
+    assert!(driver.session_info(&id).is_some());
+    driver.end_session(&id, true).await.unwrap();
+    assert_eq!(visible_rows(&driver, &table).await, 0);
+    drop_table(&driver, &table).await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn save_tran_and_rollback_to_it_keep_the_transaction() {
+    let Some(config) = env_config() else { return };
+    let driver = MssqlDriver::new(config).unwrap();
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(Some("tempdb")).await.unwrap();
+    let run = |sql: String| {
+        let opts = tx_options(&id, &CancellationToken::new());
+        let driver = &driver;
+        async move { driver.execute_query(&sql, &opts).await }
+    };
+    run(format!("INSERT INTO dbo.{table} VALUES (1)"))
+        .await
+        .unwrap();
+    run("SAVE TRAN s1".to_owned()).await.unwrap();
+    assert!(
+        run(format!("INSERT INTO dbo.{table} VALUES (1)"))
+            .await
+            .is_err()
+    );
+    assert!(driver.session_info(&id).is_some());
+    run("ROLLBACK TRAN s1".to_owned()).await.unwrap();
+    run(format!("INSERT INTO dbo.{table} VALUES (2)"))
+        .await
+        .unwrap();
+    driver.end_session(&id, true).await.unwrap();
+    assert_eq!(visible_rows(&driver, &table).await, 2);
+    drop_table(&driver, &table).await;
+    driver.close().await;
+}

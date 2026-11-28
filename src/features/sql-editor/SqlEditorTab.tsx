@@ -12,6 +12,9 @@ import {
   setHistoryOpen,
 } from "@/features/session/sessionStore";
 import { useSavedQueryActions } from "@/features/saved-queries/useSavedQueryActions";
+import { useTxHandle } from "@/features/transactions/txHandles";
+import { useTransactionActions } from "@/features/transactions/useTransactionActions";
+import { useTransactionWatch } from "@/features/transactions/useTransactionWatch";
 import { isDirty, useTabs, type SqlEditorTabState } from "@/features/workspace/tabs";
 import { useCapabilities, useConnection } from "@/lib/queries";
 
@@ -112,6 +115,18 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
 
   const { actions, dialogs } = useSavedQueryActions(tab, getText);
 
+  const transaction = useTransactionActions(tab);
+  useTransactionWatch(tab);
+  useTxHandle(tab.id, {
+    canEnd: () => transaction.tx.info !== null && state.status !== "running",
+    commit: () => {
+      void transaction.commit();
+    },
+    rollback: () => {
+      void transaction.rollback();
+    },
+  });
+
   useEditorHandle(tab.id, {
     run: onRunClick,
     runAll: onRunAllClick,
@@ -129,6 +144,8 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
           <ResizablePanel defaultSize={45} minSize={15}>
             <div className="flex h-full min-h-0 flex-col">
               <EditorToolbar
+                tab={tab}
+                transactionsSupported={capabilities.data?.transactions === true}
                 database={tab.database}
                 production={production}
                 running={state.status === "running"}

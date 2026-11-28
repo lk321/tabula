@@ -11,7 +11,7 @@ pub mod storage;
 
 use tauri::Manager;
 
-use commands::{connections, explorer, export, query, saved};
+use commands::{connections, explorer, export, query, saved, transactions};
 
 pub fn install_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -56,6 +56,17 @@ pub fn run() {
                 ssh::KnownHosts::new(dir.clone()),
                 service,
             ));
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+                loop {
+                    tick.tick().await;
+                    handle
+                        .state::<state::AppState>()
+                        .reap_idle(state::SESSION_IDLE_LIMIT)
+                        .await;
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -88,6 +99,10 @@ pub fn run() {
             commands::session::load_session,
             commands::session::save_session,
             export::save_export,
+            transactions::begin_transaction,
+            transactions::commit_transaction,
+            transactions::rollback_transaction,
+            transactions::transaction_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

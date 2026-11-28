@@ -11,6 +11,8 @@ import {
 import { checkForUpdates } from "@/features/updates/checkForUpdates";
 import type { ConnectionConfig } from "@/types/ipc";
 
+import { getTxHandle } from "@/features/transactions/txHandles";
+
 import { getEditorHandle, type EditorHandle } from "./editorHandles";
 import { resolveNewQuery } from "./newQuery";
 import { isMac } from "./platform";
@@ -54,6 +56,11 @@ function activeTab(ctx: CommandContext): WorkspaceTab | undefined {
 function activeHandle(ctx: CommandContext): EditorHandle | undefined {
   const tab = activeTab(ctx);
   return tab?.kind === "sql" ? getEditorHandle(tab.id) : undefined;
+}
+
+function canEndTransaction(ctx: CommandContext): boolean {
+  const tab = activeTab(ctx);
+  return tab?.kind === "sql" && getTxHandle(tab.id)?.canEnd() === true;
 }
 
 function always(): boolean {
@@ -271,6 +278,28 @@ export const staticCommands: Command[] = [
     enabled: (ctx) => activeHandle(ctx)?.isRunning() === true,
     run: (ctx) => {
       activeHandle(ctx)?.stop();
+    },
+  },
+  {
+    id: "tx.commit",
+    title: "Commit Transaction",
+    group: "Query",
+    shortcut: { key: "c", mod: true, shift: true },
+    enabled: (ctx) => canEndTransaction(ctx),
+    run: (ctx) => {
+      const tab = activeTab(ctx);
+      if (tab) getTxHandle(tab.id)?.commit();
+    },
+  },
+  {
+    id: "tx.rollback",
+    title: "Rollback Transaction",
+    group: "Query",
+    shortcut: { key: "r", mod: true, shift: true },
+    enabled: (ctx) => canEndTransaction(ctx),
+    run: (ctx) => {
+      const tab = activeTab(ctx);
+      if (tab) getTxHandle(tab.id)?.rollback();
     },
   },
   {

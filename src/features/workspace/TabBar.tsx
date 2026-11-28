@@ -46,6 +46,15 @@ function TabItem({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
       )}
     >
       <TabIcon tab={tab} tint={connectionIconClass(connection.data)} />
+      {tab.kind === "sql" && tab.tx?.info != null && (
+        <Circle
+          aria-label={tab.tx.info.state === "aborted" ? "Rollback required" : "Open transaction"}
+          className={cn(
+            "size-2 shrink-0 fill-current",
+            tab.tx.info.state === "aborted" ? "text-destructive" : "text-amber-500",
+          )}
+        />
+      )}
       <span className="truncate">{tab.title}</span>
       {tab.kind === "sql" && tab.dirty && (
         <Circle

@@ -110,6 +110,9 @@ pub async fn execute_query(
     let options = validate_query(&sql, options)?;
     let production = state.production(&connection_id).await?;
     let driver = state.driver(&connection_id).await?;
+    if let Some(id) = &options.transaction_id {
+        state.touch_transaction(id).await;
+    }
     let request = RunRequest {
         connection_id: &connection_id,
         sql: &sql,
@@ -120,9 +123,17 @@ pub async fn execute_query(
         let _running = state.track(&options.query_id, &options.cancel);
         run_recorded(driver.as_ref(), &state.history, &request).await
     };
+    let transaction = match &options.transaction_id {
+        Some(id) => {
+            state.touch_transaction(id).await;
+            Some(state.transaction_info(id).await)
+        }
+        None => None,
+    };
     Ok(QueryOutcome {
         results: result?,
         elapsed_ms,
+        transaction,
     })
 }
 

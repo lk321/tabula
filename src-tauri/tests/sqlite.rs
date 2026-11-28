@@ -606,3 +606,170 @@ fn ids(set: &tabula_lib::db::types::ResultSet) -> Vec<i64> {
         .map(|row| serde_json::to_value(&row[0]).unwrap().as_i64().unwrap())
         .collect()
 }
+fn tx_options(id: &str, token: &CancellationToken) -> QueryOptions {
+    QueryOptions {
+        transaction_id: Some(id.to_owned()),
+        cancel: token.clone(),
+        ..options(100)
+    }
+}
+
+async fn visible_rows(driver: &SqliteDriver) -> usize {
+    let sets = driver
+        .execute_query("SELECT id FROM tx_items", &options(100))
+        .await
+        .unwrap();
+    sets[0].rows.len()
+}
+
+async fn insert_in(driver: &SqliteDriver, id: &str, value: u32) {
+    driver
+        .execute_query(
+            &format!("INSERT INTO tx_items VALUES ({value})"),
+            &tx_options(id, &CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+}
+
+async fn tx_driver() -> (tempfile::TempDir, SqliteDriver) {
+    let (dir, driver) = driver();
+    driver
+        .execute_query(
+            "CREATE TABLE tx_items (id INTEGER PRIMARY KEY)",
+            &options(10),
+        )
+        .await
+        .unwrap();
+    (dir, driver)
+}
+
+#[tokio::test]
+async fn manual_transaction_commits_and_rolls_back() {
+    let (_dir, driver) = tx_driver().await;
+    let id = driver.begin_session(None).await.unwrap();
+    insert_in(&driver, &id, 1).await;
+    assert_eq!(driver.session_info(&id).unwrap().statements, 1);
+    driver.end_session(&id, true).await.unwrap();
+    assert!(driver.session_info(&id).is_none());
+    assert_eq!(visible_rows(&driver).await, 1);
+    let id = driver.begin_session(None).await.unwrap();
+    insert_in(&driver, &id, 2).await;
+    driver.end_session(&id, false).await.unwrap();
+    assert_eq!(visible_rows(&driver).await, 1);
+}
+
+#[tokio::test]
+async fn second_writer_gets_a_clear_locked_error() {
+    let (_dir, driver) = tx_driver().await;
+    let id = driver.begin_session(None).await.unwrap();
+    let second = driver.begin_session(None).await.unwrap_err();
+    assert!(second.to_string().contains("locked by an open transaction"));
+    let plain = driver
+        .execute_query("INSERT INTO tx_items VALUES (9)", &options(10))
+        .await
+        .unwrap_err();
+    assert!(plain.to_string().contains("locked by an open transaction"));
+    driver.end_session(&id, false).await.unwrap();
+    assert_eq!(visible_rows(&driver).await, 0);
+    let free = driver.begin_session(None).await.unwrap();
+    driver.end_session(&free, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn cancel_inside_transaction_keeps_it_usable() {
+    let (_dir, driver) = tx_driver().await;
+    let driver = std::sync::Arc::new(driver);
+    let id = driver.begin_session(None).await.unwrap();
+    insert_in(&driver, &id, 1).await;
+    let token = CancellationToken::new();
+    let opts = tx_options(&id, &token);
+    let runner = std::sync::Arc::clone(&driver);
+    let endless =
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
+    let handle = tokio::spawn(async move { runner.execute_query(endless, &opts).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    token.cancel();
+    assert!(matches!(handle.await.unwrap(), Err(AppError::Cancelled(_))));
+    assert!(driver.session_info(&id).is_some());
+    insert_in(&driver, &id, 2).await;
+    driver.end_session(&id, false).await.unwrap();
+    assert_eq!(visible_rows(&driver).await, 0);
+}
+
+#[tokio::test]
+async fn closing_the_driver_rolls_back_and_releases_the_lock() {
+    let (_dir, driver) = tx_driver().await;
+    let id = driver.begin_session(None).await.unwrap();
+    insert_in(&driver, &id, 1).await;
+    driver.close().await;
+    assert!(driver.session_info(&id).is_none());
+    assert_eq!(visible_rows(&driver).await, 0);
+}
+
+#[tokio::test]
+async fn interrupted_write_ends_the_session_and_never_autocommits() {
+    let (_dir, driver) = tx_driver().await;
+    let driver = std::sync::Arc::new(driver);
+    let id = driver.begin_session(None).await.unwrap();
+    insert_in(&driver, &id, 1).await;
+    let token = CancellationToken::new();
+    let opts = tx_options(&id, &token);
+    let runner = std::sync::Arc::clone(&driver);
+    let endless = "WITH RECURSIVE c(x) AS (SELECT 1000 UNION ALL SELECT x + 1 FROM c) INSERT INTO tx_items SELECT x FROM c";
+    let handle = tokio::spawn(async move { runner.execute_query(endless, &opts).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    token.cancel();
+    assert!(handle.await.unwrap().is_err());
+    assert!(driver.session_info(&id).is_none());
+    let refused = driver
+        .execute_query(
+            "INSERT INTO tx_items VALUES (7)",
+            &tx_options(&id, &CancellationToken::new()),
+        )
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(visible_rows(&driver).await, 0);
+    let free = driver.begin_session(None).await.unwrap();
+    driver.end_session(&free, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn typed_transaction_control_is_rejected_and_nothing_runs() {
+    let (_dir, driver) = tx_driver().await;
+    let id = driver.begin_session(None).await.unwrap();
+    for sql in ["COMMIT", "ROLLBACK", "BEGIN", "END"] {
+        let batch = format!("INSERT INTO tx_items VALUES (9); {sql}");
+        let rejected = driver
+            .execute_query(&batch, &tx_options(&id, &CancellationToken::new()))
+            .await;
+        assert!(
+            rejected
+                .unwrap_err()
+                .to_string()
+                .contains("Commit and Rollback buttons")
+        );
+    }
+    assert!(driver.session_info(&id).is_some());
+    driver.end_session(&id, true).await.unwrap();
+    assert_eq!(visible_rows(&driver).await, 0);
+}
+
+#[tokio::test]
+async fn rollback_to_savepoint_keeps_the_transaction() {
+    let (_dir, driver) = tx_driver().await;
+    let id = driver.begin_session(None).await.unwrap();
+    let run = |sql: &'static str| {
+        let opts = tx_options(&id, &CancellationToken::new());
+        let driver = &driver;
+        async move { driver.execute_query(sql, &opts).await }
+    };
+    run("INSERT INTO tx_items VALUES (1)").await.unwrap();
+    run("SAVEPOINT s1").await.unwrap();
+    assert!(run("INSERT INTO tx_items VALUES (1)").await.is_err());
+    assert!(driver.session_info(&id).is_some());
+    run("ROLLBACK TO SAVEPOINT s1").await.unwrap();
+    run("INSERT INTO tx_items VALUES (2)").await.unwrap();
+    driver.end_session(&id, true).await.unwrap();
+    assert_eq!(visible_rows(&driver).await, 2);
+}

@@ -1,5 +1,12 @@
 import { createContext, use, type Dispatch } from "react";
 
+import {
+  closeDecisionFor,
+  txReducer,
+  type TabCloseDecision,
+  type TabTx,
+  type TxAction,
+} from "@/features/transactions/txState";
 import type { ObjectRef, SavedQuery } from "@/types/ipc";
 
 export interface SqlEditorTabState {
@@ -11,6 +18,7 @@ export interface SqlEditorTabState {
   savedQueryId: string | null;
   initialSql: string;
   dirty: boolean;
+  tx?: TabTx;
 }
 
 export interface DataViewTabState {
@@ -53,6 +61,7 @@ export type TabsAction =
   | { type: "renameSaved"; savedQueryId: string; name: string }
   | { type: "detachSaved"; savedQueryId: string; dirtyByTab: Record<string, boolean> }
   | { type: "setDirty"; tabId: string; dirty: boolean }
+  | { type: "tx"; tabId: string; action: TxAction }
   | { type: "requestClose"; id: string }
   | { type: "cancelClose" }
   | { type: "close"; id: string }
@@ -75,8 +84,8 @@ export function isDirty(text: string, savedSql: string | null): boolean {
   return savedSql === null ? text.trim() !== "" : text !== savedSql;
 }
 
-export function closeDecision(tab: WorkspaceTab | undefined): "close" | "confirm" {
-  return tab?.kind === "sql" && tab.dirty ? "confirm" : "close";
+export function closeDecision(tab: WorkspaceTab | undefined): TabCloseDecision {
+  return closeDecisionFor(tab?.kind === "sql" ? tab : null);
 }
 
 function mapSqlTabs(
@@ -189,6 +198,12 @@ export function tabsReducer(state: TabsState, action: TabsAction): TabsState {
         tab.id === action.tabId ? { ...tab, dirty: action.dirty } : tab,
       );
     }
+    case "tx": {
+      const target = state.tabs.find((tab) => tab.id === action.tabId);
+      if (target?.kind !== "sql") return state;
+      const tx = txReducer(target.tx ?? { manual: false, info: null }, action.action);
+      return mapSqlTabs(state, (tab) => (tab.id === action.tabId ? { ...tab, tx } : tab));
+    }
     case "requestClose": {
       const target = state.tabs.find((tab) => tab.id === action.id);
       if (!target) return state;
@@ -262,6 +277,14 @@ export function useTabs(): TabsContextValue {
   const value = use(TabsContext);
   if (!value) throw new Error("useTabs must be used inside TabsContext");
   return value;
+}
+
+export function openTransactionCount(state: TabsState, connectionId: string): number {
+  let count = 0;
+  for (const tab of state.tabs) {
+    if (tab.kind === "sql" && tab.connectionId === connectionId && tab.tx?.info != null) count += 1;
+  }
+  return count;
 }
 
 export function openSqlTab(

@@ -23,6 +23,7 @@ import type {
   ServerInfo,
   SessionSnapshot,
   TableStructure,
+  TransactionInfo,
 } from "@/types/ipc";
 
 export const ipc = {
@@ -57,6 +58,11 @@ export const ipc = {
   checkQuery: (connectionId: string, sql: string) =>
     invoke<GuardWarning[]>("check_query", { connectionId, sql }),
   cancelQuery: (queryId: string) => invoke<null>("cancel_query", { queryId }),
+  beginTransaction: (connectionId: string, database: string | null) =>
+    invoke<TransactionInfo>("begin_transaction", { connectionId, database }),
+  commitTransaction: (id: string) => invoke<TransactionInfo>("commit_transaction", { id }),
+  rollbackTransaction: (id: string) => invoke<TransactionInfo>("rollback_transaction", { id }),
+  transactionStatus: (id: string) => invoke<TransactionInfo>("transaction_status", { id }),
   searchObjects: (connectionId: string, term: string, limit: number) =>
     invoke<DbObject[]>("search_objects", { connectionId, term, limit }),
   listSavedQueries: () => invoke<SavedQuery[]>("list_saved_queries"),

@@ -327,6 +327,7 @@ impl DatabaseDriver for MongoDriver {
             query_language: QueryLanguage::Mongo,
             filter_bar: true,
             structure: true,
+            transactions: false,
         }
     }
 

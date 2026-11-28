@@ -17,11 +17,12 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use self::convert::{TEXT_OID, convert_text, result_column};
 use self::pool::{Checkout, PoolHandle, describe};
-use crate::db::driver::DatabaseDriver;
+use crate::db::driver::{DatabaseDriver, Session, SessionId, SessionMap, session_ended};
 use crate::db::rowquery::{Flavor, RowQuery, SqlSpec, count_from, count_sql, select_sql};
+use crate::db::session_guard::{SessionFlavor, check_session_sql};
 use crate::db::types::{
     ColumnInfo, ColumnKind, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page,
-    QueryOptions, ResultColumn, ResultSet, ServerInfo, SslMode, TableStructure,
+    QueryOptions, ResultColumn, ResultSet, ServerInfo, SslMode, TableStructure, TransactionInfo,
 };
 use crate::db::value::Value;
 use crate::error::{AppError, AppResult};
@@ -37,6 +38,7 @@ pub struct PostgresDriver {
     tls: MakeRustlsConnect,
     default_database: String,
     pools: Mutex<HashMap<String, PoolHandle>>,
+    sessions: SessionMap<Checkout>,
 }
 
 impl PostgresDriver {
@@ -75,6 +77,7 @@ impl PostgresDriver {
             tls: tls::connector(lenient, config.ssl.as_ref())?,
             default_database,
             pools: Mutex::new(HashMap::new()),
+            sessions: SessionMap::default(),
         })
     }
 
@@ -101,6 +104,28 @@ impl PostgresDriver {
 
     async fn checkout(&self, database: &str) -> AppResult<Checkout> {
         self.handle(database).checkout().await
+    }
+
+    async fn execute_in_session(
+        session: &Session<Checkout>,
+        sql: &str,
+        options: &QueryOptions,
+    ) -> AppResult<Vec<ResultSet>> {
+        let conn = tokio::select! {
+            conn = session.lock_active() => conn?,
+            () = options.cancel.cancelled() => return Err(AppError::cancelled()),
+        };
+        let canceller = conn.canceller();
+        let finished = tokio::select! {
+            biased;
+            result = run_batch(&conn, sql, options.max_rows, true) => Some(result),
+            () = options.cancel.cancelled() => None,
+        };
+        if let Some(result) = finished {
+            return result;
+        }
+        let _ = tokio::time::timeout(CANCEL_TIMEOUT, canceller.cancel()).await;
+        Err(AppError::cancelled())
     }
 
     async fn default_connection(&self) -> AppResult<Checkout> {
@@ -146,6 +171,13 @@ impl DatabaseDriver for PostgresDriver {
         if options.cancel.is_cancelled() {
             return Err(AppError::cancelled());
         }
+        if let Some(id) = &options.transaction_id {
+            check_session_sql(sql, self.dialect(), SessionFlavor::Postgres)?;
+            let session = self.sessions.get(id)?;
+            let result = Self::execute_in_session(&session, sql, options).await;
+            session.record(&result, true);
+            return result;
+        }
         let database = options
             .database
             .as_deref()
@@ -157,8 +189,8 @@ impl DatabaseDriver for PostgresDriver {
         };
         let canceller = conn.canceller();
         let finished = {
-            let work =
-                conn.exclusive(async |client| run_batch(client, sql, options.max_rows).await);
+            let work = conn
+                .exclusive(async |client| run_batch(client, sql, options.max_rows, false).await);
             tokio::select! {
                 biased;
                 result = work => Some(result),
@@ -183,7 +215,7 @@ impl DatabaseDriver for PostgresDriver {
         let sql = select_sql(&sql_spec(object, &columns), page, query)?;
         let conn = self.checkout(&object.database).await?;
         let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
-        let sets = run_batch(&conn, &sql, limit).await?;
+        let sets = run_batch(&conn, &sql, limit, false).await?;
         sets.into_iter()
             .next()
             .ok_or_else(|| AppError::query("the query returned no result set"))
@@ -193,7 +225,7 @@ impl DatabaseDriver for PostgresDriver {
         let columns = self.query_columns(object, query).await?;
         let sql = count_sql(&sql_spec(object, &columns), query)?;
         let conn = self.checkout(&object.database).await?;
-        let sets = run_batch(&conn, &sql, 1).await?;
+        let sets = run_batch(&conn, &sql, 1, false).await?;
         count_from(sets.first().and_then(|set| set.rows.first()?.first()))
     }
 
@@ -206,7 +238,39 @@ impl DatabaseDriver for PostgresDriver {
         &sqlparser::dialect::PostgreSqlDialect {}
     }
 
+    async fn begin_session(&self, database: Option<&str>) -> AppResult<SessionId> {
+        let conn = self
+            .checkout(database.unwrap_or(&self.default_database))
+            .await?;
+        conn.simple_query("BEGIN")
+            .await
+            .map_err(|error| query_error(&error))?;
+        Ok(self.sessions.insert(conn))
+    }
+
+    async fn end_session(&self, id: &SessionId, commit: bool) -> AppResult<()> {
+        let session = self.sessions.remove(id).ok_or_else(session_ended)?;
+        let mut conn = session.lock_for_end().await;
+        let statement = if commit { "COMMIT" } else { "ROLLBACK" };
+        let result = conn.simple_query(statement).await;
+        if result.is_err() {
+            conn.poison();
+        }
+        result.map(|_| ()).map_err(|error| query_error(&error))
+    }
+
+    fn session_info(&self, id: &SessionId) -> Option<TransactionInfo> {
+        self.sessions.info(id)
+    }
+
     async fn close(&self) {
+        for session in self.sessions.drain() {
+            if let Ok(mut conn) = tokio::time::timeout(CANCEL_TIMEOUT, session.lock_for_end()).await
+            {
+                let _ = conn.simple_query("ROLLBACK").await;
+                conn.poison();
+            }
+        }
         self.pools
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -240,16 +304,45 @@ struct TypedColumn {
     oid: u32,
 }
 
-async fn run_batch(client: &Client, sql: &str, max_rows: usize) -> AppResult<Vec<ResultSet>> {
+async fn run_batch(
+    client: &Client,
+    sql: &str,
+    max_rows: usize,
+    in_transaction: bool,
+) -> AppResult<Vec<ResultSet>> {
     let mut sets = Vec::new();
     for statement in split::split_statements(sql) {
-        sets.extend(run_statement(client, statement, max_rows).await?);
+        sets.extend(run_statement(client, statement, max_rows, in_transaction).await?);
     }
     Ok(sets)
 }
 
-async fn run_statement(client: &Client, sql: &str, max_rows: usize) -> AppResult<Vec<ResultSet>> {
-    let prepared = client.prepare(sql).await;
+fn is_savepoint_command(sql: &str) -> bool {
+    let first = sql
+        .trim_start()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or("");
+    ["ROLLBACK", "SAVEPOINT", "RELEASE"]
+        .iter()
+        .any(|word| first.eq_ignore_ascii_case(word))
+}
+
+async fn run_statement(
+    client: &Client,
+    sql: &str,
+    max_rows: usize,
+    in_transaction: bool,
+) -> AppResult<Vec<ResultSet>> {
+    let skip_prepare = in_transaction && is_savepoint_command(sql);
+    let prepared = if skip_prepare {
+        Err(None)
+    } else {
+        client.prepare(sql).await.map_err(Some)
+    };
+    if in_transaction && let Err(Some(error)) = &prepared {
+        return Err(query_error(error));
+    }
     let typed: Option<Vec<TypedColumn>> = prepared.ok().map(|statement| {
         statement
             .columns()

@@ -9,11 +9,41 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-import { useTabs } from "./tabs";
+import { OpenTransactionDialog } from "@/features/transactions/OpenTransactionDialog";
+import { useTransactionActions } from "@/features/transactions/useTransactionActions";
+
+import { useTabs, type SqlEditorTabState } from "./tabs";
+
+function CloseWithTransactionDialog({ tab }: { tab: SqlEditorTabState }) {
+  const { dispatch } = useTabs();
+  const { commit, rollback } = useTransactionActions(tab);
+
+  async function endAndClose(end: () => Promise<boolean>): Promise<boolean> {
+    const ended = await end();
+    if (ended) dispatch({ type: "requestClose", id: tab.id });
+    return ended;
+  }
+
+  return (
+    <OpenTransactionDialog
+      open
+      description={`"${tab.title}" has an uncommitted transaction. Commit it or roll it back before closing.`}
+      onCommit={() => endAndClose(commit)}
+      onRollback={() => endAndClose(rollback)}
+      onCancel={() => {
+        dispatch({ type: "cancelClose" });
+      }}
+    />
+  );
+}
 
 export function DiscardChangesDialog() {
   const { state, dispatch } = useTabs();
   const pending = state.tabs.find((tab) => tab.id === state.pendingCloseId);
+
+  if (pending?.kind === "sql" && pending.tx?.info != null) {
+    return <CloseWithTransactionDialog tab={pending} />;
+  }
 
   return (
     <AlertDialog

@@ -71,6 +71,10 @@ impl MssqlConn {
         })
     }
 
+    pub fn poison(&mut self) {
+        self.poisoned = true;
+    }
+
     pub fn spid(&self) -> i16 {
         self.spid
     }

@@ -4,6 +4,7 @@ import {
   closeDecision,
   initialTabsState,
   isDirty,
+  openTransactionCount,
   tabsReducer,
   type TabsState,
 } from "@/features/workspace/tabs";
@@ -287,5 +288,45 @@ describe("tabsReducer saved queries", () => {
     const closed = tabsReducer(pending, { type: "close", id: "a" });
     expect(closed.tabs).toHaveLength(0);
     expect(closed.pendingCloseId).toBeNull();
+  });
+});
+
+describe("transactions in tabs", () => {
+  const info = { id: "t1", state: "open" as const, statements: 2 };
+
+  function withTransaction() {
+    const base = openSaved(initialTabsState, "a");
+    return tabsReducer(base, { type: "tx", tabId: "a", action: { type: "began", info } });
+  }
+
+  it("tracks the transaction of a sql tab and counts it per connection", () => {
+    const state = withTransaction();
+    expect(sqlTab(state, "a").tx).toEqual({ manual: true, info });
+    expect(openTransactionCount(state, sqlTab(state, "a").connectionId)).toBe(1);
+    expect(openTransactionCount(state, "other")).toBe(0);
+  });
+
+  it("asks about the open transaction before closing the tab", () => {
+    const state = withTransaction();
+    expect(closeDecision(sqlTab(state, "a"))).toBe("transaction");
+    const requested = tabsReducer(state, { type: "requestClose", id: "a" });
+    expect(requested.pendingCloseId).toBe("a");
+    expect(requested.tabs).toHaveLength(1);
+  });
+
+  it("closes once the transaction has ended", () => {
+    const ended = tabsReducer(withTransaction(), {
+      type: "tx",
+      tabId: "a",
+      action: { type: "ended" },
+    });
+    expect(tabsReducer(ended, { type: "requestClose", id: "a" }).tabs).toHaveLength(0);
+  });
+
+  it("ignores transaction actions for data tabs", () => {
+    const state = open(initialTabsState, "d");
+    expect(tabsReducer(state, { type: "tx", tabId: "d", action: { type: "setManual" } })).toBe(
+      state,
+    );
   });
 });

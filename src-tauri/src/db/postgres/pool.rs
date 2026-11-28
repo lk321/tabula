@@ -65,6 +65,10 @@ impl PgConn {
         output
     }
 
+    pub fn poison(&mut self) {
+        self.poisoned = true;
+    }
+
     pub fn canceller(&self) -> Canceller {
         Canceller {
             token: self.cancel.clone(),

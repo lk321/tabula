@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -825,4 +826,203 @@ fn ids(set: &tabula_lib::db::types::ResultSet) -> Vec<i64> {
         .iter()
         .map(|row| serde_json::to_value(&row[0]).unwrap().as_i64().unwrap())
         .collect()
+}
+fn tx_options(id: &str, token: &CancellationToken) -> QueryOptions {
+    QueryOptions {
+        transaction_id: Some(id.to_owned()),
+        cancel: token.clone(),
+        ..options(100)
+    }
+}
+
+async fn visible_rows(driver: &PostgresDriver, table: &str) -> usize {
+    let sql = format!("SELECT id FROM {table}");
+    let sets = driver.execute_query(&sql, &options(100)).await.unwrap();
+    sets[0].rows.len()
+}
+
+async fn insert_in(driver: &PostgresDriver, id: &str, table: &str, value: u32) {
+    driver
+        .execute_query(
+            &format!("INSERT INTO {table} VALUES ({value})"),
+            &tx_options(id, &CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+}
+
+async fn make_table(driver: &PostgresDriver) -> String {
+    let table = unique("tx");
+    driver
+        .execute_query(
+            &format!("CREATE TABLE {table} (id INT PRIMARY KEY)"),
+            &options(10),
+        )
+        .await
+        .unwrap();
+    table
+}
+
+async fn drop_table(driver: &PostgresDriver, table: &str) {
+    driver
+        .execute_query(&format!("DROP TABLE {table}"), &options(10))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn manual_transaction_is_isolated_until_commit_and_rollback_discards() {
+    let Some(config) = env_config() else { return };
+    let driver = PostgresDriver::new(&config).unwrap();
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(None).await.unwrap();
+    insert_in(&driver, &id, &table, 1).await;
+    assert_eq!(driver.session_info(&id).unwrap().statements, 1);
+    assert_eq!(visible_rows(&driver, &table).await, 0);
+    driver.end_session(&id, true).await.unwrap();
+    assert!(driver.session_info(&id).is_none());
+    assert_eq!(visible_rows(&driver, &table).await, 1);
+    let id = driver.begin_session(None).await.unwrap();
+    insert_in(&driver, &id, &table, 2).await;
+    driver.end_session(&id, false).await.unwrap();
+    assert_eq!(visible_rows(&driver, &table).await, 1);
+    let ended = driver
+        .execute_query("SELECT 1", &tx_options(&id, &CancellationToken::new()))
+        .await;
+    assert!(matches!(ended, Err(AppError::Query(_))));
+    drop_table(&driver, &table).await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn cancel_inside_transaction_then_rollback_leaves_connection_usable() {
+    let Some(config) = env_config() else { return };
+    let driver = Arc::new(PostgresDriver::new(&config).unwrap());
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(None).await.unwrap();
+    insert_in(&driver, &id, &table, 1).await;
+    let token = CancellationToken::new();
+    let opts = tx_options(&id, &token);
+    let runner = Arc::clone(&driver);
+    let handle =
+        tokio::spawn(async move { runner.execute_query("SELECT pg_sleep(31)", &opts).await });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    token.cancel();
+    assert!(matches!(handle.await.unwrap(), Err(AppError::Cancelled(_))));
+    assert_eq!(
+        driver.session_info(&id).unwrap().state,
+        tabula_lib::db::types::TransactionState::Aborted
+    );
+    driver.end_session(&id, false).await.ok();
+    assert!(driver.session_info(&id).is_none());
+    assert_eq!(visible_rows(&driver, &table).await, 0);
+    let again = driver.begin_session(None).await.unwrap();
+    insert_in(&driver, &again, &table, 5).await;
+    driver.end_session(&again, true).await.unwrap();
+    assert_eq!(visible_rows(&driver, &table).await, 1);
+    drop_table(&driver, &table).await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn closing_the_driver_rolls_back_open_transactions() {
+    let Some(config) = env_config() else { return };
+    let driver = PostgresDriver::new(&config).unwrap();
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(None).await.unwrap();
+    insert_in(&driver, &id, &table, 1).await;
+    driver.close().await;
+    assert!(driver.session_info(&id).is_none());
+    let fresh = PostgresDriver::new(&config).unwrap();
+    assert_eq!(visible_rows(&fresh, &table).await, 0);
+    drop_table(&fresh, &table).await;
+    fresh.close().await;
+}
+
+#[tokio::test]
+async fn failed_statement_aborts_the_transaction_until_rollback() {
+    let Some(config) = env_config() else { return };
+    let driver = PostgresDriver::new(&config).unwrap();
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(None).await.unwrap();
+    insert_in(&driver, &id, &table, 1).await;
+    let failed = driver
+        .execute_query("SELEC 1", &tx_options(&id, &CancellationToken::new()))
+        .await;
+    assert!(matches!(failed, Err(AppError::Query(_))));
+    assert_eq!(
+        driver.session_info(&id).unwrap().state,
+        tabula_lib::db::types::TransactionState::Aborted
+    );
+    let blocked = driver
+        .execute_query("SELECT 1", &tx_options(&id, &CancellationToken::new()))
+        .await;
+    assert!(matches!(blocked, Err(AppError::Query(_))));
+    driver.end_session(&id, false).await.unwrap();
+    assert_eq!(visible_rows(&driver, &table).await, 0);
+    drop_table(&driver, &table).await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn typed_transaction_control_is_rejected_and_nothing_runs() {
+    let Some(config) = env_config() else { return };
+    let driver = PostgresDriver::new(&config).unwrap();
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(None).await.unwrap();
+    for sql in ["COMMIT", "ROLLBACK", "BEGIN", "END"] {
+        let batch = format!("INSERT INTO {table} VALUES (9); {sql}");
+        let rejected = driver
+            .execute_query(&batch, &tx_options(&id, &CancellationToken::new()))
+            .await;
+        assert!(
+            rejected
+                .unwrap_err()
+                .to_string()
+                .contains("Commit and Rollback buttons")
+        );
+    }
+    assert!(driver.session_info(&id).is_some());
+    driver.end_session(&id, true).await.unwrap();
+    assert_eq!(visible_rows(&driver, &table).await, 0);
+    drop_table(&driver, &table).await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn rollback_to_savepoint_recovers_an_aborted_transaction() {
+    let Some(config) = env_config() else { return };
+    let driver = PostgresDriver::new(&config).unwrap();
+    let table = make_table(&driver).await;
+    let id = driver.begin_session(None).await.unwrap();
+    let run = |sql: String| {
+        let opts = tx_options(&id, &CancellationToken::new());
+        let driver = &driver;
+        async move { driver.execute_query(&sql, &opts).await }
+    };
+    run(format!("INSERT INTO {table} VALUES (1)"))
+        .await
+        .unwrap();
+    run("SAVEPOINT s1".to_owned()).await.unwrap();
+    assert!(
+        run(format!("INSERT INTO {table} VALUES (1)"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        driver.session_info(&id).unwrap().state,
+        tabula_lib::db::types::TransactionState::Aborted
+    );
+    run("ROLLBACK TO SAVEPOINT s1".to_owned()).await.unwrap();
+    assert_eq!(
+        driver.session_info(&id).unwrap().state,
+        tabula_lib::db::types::TransactionState::Open
+    );
+    run(format!("INSERT INTO {table} VALUES (2)"))
+        .await
+        .unwrap();
+    driver.end_session(&id, true).await.unwrap();
+    assert_eq!(visible_rows(&driver, &table).await, 2);
+    drop_table(&driver, &table).await;
+    driver.close().await;
 }
