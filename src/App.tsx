@@ -7,7 +7,7 @@ import { ConnectionDialog } from "@/features/connections/ConnectionDialog";
 import { Sidebar } from "@/features/explorer/Sidebar";
 import { CommandPalette } from "@/features/search/CommandPalette";
 import { initialPaletteState, paletteReducer } from "@/features/search/paletteState";
-import { TabsProvider } from "@/features/workspace/TabsProvider";
+import { SessionGate } from "@/features/session/SessionGate";
 import { Workspace } from "@/features/workspace/Workspace";
 import type { ConnectionConfig } from "@/types/ipc";
 
@@ -26,7 +26,7 @@ export default function App() {
   }
 
   return (
-    <TabsProvider>
+    <SessionGate>
       <div className="bg-background text-foreground h-full w-full">
         <ResizablePanelGroup orientation="horizontal">
           <ResizablePanel
@@ -68,6 +68,6 @@ export default function App() {
         }}
         openConnectionDialog={openConnectionDialog}
       />
-    </TabsProvider>
+    </SessionGate>
   );
 }

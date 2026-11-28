@@ -17,6 +17,7 @@ import type {
   SavedQuery,
   SavedQueryInput,
   ServerInfo,
+  SessionSnapshot,
   TableStructure,
 } from "@/types/ipc";
 
@@ -45,6 +46,8 @@ export const ipc = {
     invoke<DbObject[]>("search_objects", { connectionId, term, limit }),
   listSavedQueries: () => invoke<SavedQuery[]>("list_saved_queries"),
   saveSavedQuery: (input: SavedQueryInput) => invoke<SavedQuery>("save_saved_query", { input }),
+  loadSession: () => invoke<Record<string, unknown> | null>("load_session"),
+  saveSession: (session: SessionSnapshot) => invoke<null>("save_session", { session }),
   deleteSavedQuery: (id: string) => invoke<null>("delete_saved_query", { id }),
   listHistory: (connectionId: string, term: string, limit?: number) =>
     invoke<HistoryEntry[]>("list_history", {
@@ -86,6 +89,7 @@ export function errorMessage(error: unknown): string {
 export const queryKeys = {
   connections: ["connections"] as const,
   savedQueries: ["savedQueries"] as const,
+  session: ["session"] as const,
   history: (connectionId: string, term: string) => ["history", connectionId, term] as const,
   historyOf: (connectionId: string) => ["history", connectionId] as const,
   connection: (connectionId: string) => ["connection", connectionId] as const,

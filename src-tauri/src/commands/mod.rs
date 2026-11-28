@@ -4,3 +4,4 @@ pub mod export;
 pub mod history;
 pub mod query;
 pub mod saved;
+pub mod session;

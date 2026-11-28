@@ -4,6 +4,7 @@ pub mod error;
 pub mod guard;
 pub mod history;
 pub mod saved_queries;
+pub mod session;
 pub mod state;
 pub mod storage;
 
@@ -24,6 +25,7 @@ pub fn run() {
                 storage::ConnectionStore::new(dir.clone()),
                 saved_queries::SavedQueryStore::new(dir.clone()),
                 history::HistoryStore::new(dir.join("history")),
+                session::SessionStore::new(dir.clone()),
                 service,
             ));
             Ok(())
@@ -48,6 +50,8 @@ pub fn run() {
             saved::delete_saved_query,
             commands::history::list_history,
             commands::history::clear_history,
+            commands::session::load_session,
+            commands::session::save_session,
             export::save_export,
         ])
         .run(tauri::generate_context!())

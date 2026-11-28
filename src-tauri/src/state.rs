@@ -9,6 +9,7 @@ use crate::db::driver::{SharedDriver, create_driver};
 use crate::error::{AppError, AppResult};
 use crate::history::HistoryStore;
 use crate::saved_queries::SavedQueryStore;
+use crate::session::SessionStore;
 use crate::storage::{self, ConnectionStore};
 
 type RunningMap = HashMap<String, (u64, CancellationToken)>;
@@ -17,6 +18,7 @@ pub struct AppState {
     pub store: Mutex<ConnectionStore>,
     pub saved: Mutex<SavedQueryStore>,
     pub history: HistoryStore,
+    pub session: SessionStore,
     pub drivers: Mutex<HashMap<String, SharedDriver>>,
     pub running: StdMutex<RunningMap>,
     next_ticket: AtomicU64,
@@ -28,12 +30,14 @@ impl AppState {
         store: ConnectionStore,
         saved: SavedQueryStore,
         history: HistoryStore,
+        session: SessionStore,
         keyring_service: String,
     ) -> Self {
         Self {
             store: Mutex::new(store),
             saved: Mutex::new(saved),
             history,
+            session,
             drivers: Mutex::new(HashMap::new()),
             running: StdMutex::new(HashMap::new()),
             next_ticket: AtomicU64::new(0),
@@ -124,7 +128,11 @@ mod tests {
         let store = ConnectionStore::new(dir.path().to_path_buf());
         let saved = SavedQueryStore::new(dir.path().to_path_buf());
         let history = HistoryStore::new(dir.path().join("history"));
-        (AppState::new(store, saved, history, "test".to_owned()), dir)
+        let session = SessionStore::new(dir.path().to_path_buf());
+        (
+            AppState::new(store, saved, history, session, "test".to_owned()),
+            dir,
+        )
     }
 
     #[test]

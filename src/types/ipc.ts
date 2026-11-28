@@ -161,6 +161,40 @@ export interface SavedQueryInput {
   sql: string;
 }
 
+export interface SessionSqlTab {
+  kind: "sql";
+  id: string;
+  connectionId: string;
+  database: string | null;
+  title: string;
+  savedQueryId: string | null;
+  text: string;
+  dirty: boolean;
+}
+
+export interface SessionDataTab {
+  kind: "data";
+  id: string;
+  connectionId: string;
+  object: ObjectRef;
+}
+
+export interface SessionStructureTab {
+  kind: "structure";
+  id: string;
+  connectionId: string;
+  object: ObjectRef;
+}
+
+export type SessionTab = SessionSqlTab | SessionDataTab | SessionStructureTab;
+
+export interface SessionSnapshot {
+  version: 1;
+  activeId: string | null;
+  tabs: SessionTab[];
+  historyOpen: Record<string, boolean>;
+}
+
 export type HistoryStatus = "ok" | "error" | "cancelled";
 
 export interface HistoryEntry {

@@ -6,6 +6,12 @@ import { useMemo, useRef, useState } from "react";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { useEditorHandle } from "@/features/commands/useEditorHandle";
 import { HistoryPanel } from "@/features/history/HistoryPanel";
+import {
+  getEditorText,
+  isHistoryOpen,
+  setEditorText,
+  setHistoryOpen,
+} from "@/features/session/sessionStore";
 import { useSavedQueryActions } from "@/features/saved-queries/useSavedQueryActions";
 import { isDirty, useTabs, type SqlEditorTabState } from "@/features/workspace/tabs";
 import { ipc, queryKeys } from "@/lib/ipc";
@@ -29,9 +35,9 @@ function sqlToRun(view: EditorView): string {
 
 export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
   const connection = useConnection(tab.connectionId);
-  const [text, setText] = useState(tab.initialSql);
+  const [text, setText] = useState(() => getEditorText(tab.id) ?? tab.initialSql);
   const { dispatch } = useTabs();
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyOpen, setHistoryOpenState] = useState(() => isHistoryOpen(tab.id));
   const viewRef = useRef<EditorView | null>(null);
   const { state, request, confirm, dismiss, stop } = useRunQuery(tab);
   const engine = connection.data?.engine;
@@ -94,8 +100,13 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
     if (viewRef.current) void request(viewRef.current.state.doc.toString());
   }
 
+  function changeHistory(open: boolean) {
+    setHistoryOpenState(open);
+    setHistoryOpen(tab.id, open);
+  }
+
   function toggleHistory() {
-    setHistoryOpen((open) => !open);
+    changeHistory(!historyOpen);
   }
 
   function getText() {
@@ -104,6 +115,7 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
 
   function onTextChange(value: string) {
     setText(value);
+    setEditorText(tab.id, value);
     const dirty = isDirty(value, tab.savedQueryId === null ? null : tab.initialSql);
     if (dirty !== tab.dirty) dispatch({ type: "setDirty", tabId: tab.id, dirty });
   }
@@ -170,7 +182,7 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
         <HistoryPanel
           connectionId={tab.connectionId}
           onClose={() => {
-            setHistoryOpen(false);
+            changeHistory(false);
           }}
         />
       )}
