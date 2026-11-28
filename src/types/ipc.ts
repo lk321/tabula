@@ -2,6 +2,41 @@ export type Engine = "mysql" | "mssql" | "postgres" | "sqlite";
 
 export type SslMode = "disabled" | "preferred" | "required";
 
+export const CONNECTION_COLORS = [
+  "blue",
+  "green",
+  "yellow",
+  "orange",
+  "purple",
+  "pink",
+  "teal",
+  "gray",
+] as const;
+
+export type ConnectionColor = (typeof CONNECTION_COLORS)[number];
+
+export type SshAuth = "password" | "key" | "agent";
+
+export interface SshConfig {
+  host: string;
+  port: number;
+  username: string;
+  auth: SshAuth;
+  keyPath: string | null;
+}
+
+export interface SslFiles {
+  caPath: string | null;
+  certPath: string | null;
+  keyPath: string | null;
+}
+
+export interface KnownHost {
+  host: string;
+  port: number;
+  fingerprint: string;
+}
+
 export interface ConnectionConfig {
   id: string;
   name: string;
@@ -18,10 +53,14 @@ export interface ConnectionConfig {
   authSource?: string | null;
   replicaSet?: string | null;
   directConnection?: boolean;
+  ssh?: SshConfig | null;
+  ssl?: SslFiles | null;
+  color?: ConnectionColor | null;
 }
 
 export interface ConnectionInput extends ConnectionConfig {
   password: string | null;
+  sshSecret?: string | null;
 }
 
 export interface ServerInfo {
@@ -159,11 +198,22 @@ export interface Page {
   limit: number;
 }
 
-export type AppErrorKind = "connection" | "query" | "notFound" | "storage" | "cancelled" | "guard";
+export type AppErrorKind =
+  | "connection"
+  | "query"
+  | "notFound"
+  | "storage"
+  | "cancelled"
+  | "guard"
+  | "hostKeyUnknown"
+  | "hostKeyChanged";
 
 export interface AppError {
   kind: AppErrorKind;
   message: string;
+  host?: string;
+  port?: number;
+  fingerprint?: string;
 }
 
 export interface SavedQuery {

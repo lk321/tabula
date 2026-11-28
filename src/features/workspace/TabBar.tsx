@@ -1,5 +1,6 @@
 import { Circle, Code2, ListTree, Table2, X } from "lucide-react";
 
+import { connectionIconClass } from "@/features/connections/connectionColor";
 import { useConnection } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
@@ -7,13 +8,9 @@ import { useTabs, type WorkspaceTab } from "./tabs";
 
 const TAB_ICONS = { sql: Code2, data: Table2, structure: ListTree };
 
-function TabIcon({ tab, production }: { tab: WorkspaceTab; production: boolean }) {
+function TabIcon({ tab, tint }: { tab: WorkspaceTab; tint: string | undefined }) {
   const Icon = TAB_ICONS[tab.kind];
-  return (
-    <Icon
-      className={cn("size-3.5 shrink-0", production ? "text-red-500" : "text-muted-foreground")}
-    />
-  );
+  return <Icon className={cn("size-3.5 shrink-0", tint ?? "text-muted-foreground")} />;
 }
 
 function TabItem({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
@@ -48,7 +45,7 @@ function TabItem({ tab, active }: { tab: WorkspaceTab; active: boolean }) {
           : "text-muted-foreground hover:bg-accent/50",
       )}
     >
-      <TabIcon tab={tab} production={production} />
+      <TabIcon tab={tab} tint={connectionIconClass(connection.data)} />
       <span className="truncate">{tab.title}</span>
       {tab.kind === "sql" && tab.dirty && (
         <Circle

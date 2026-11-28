@@ -147,6 +147,11 @@ mod tests {
             auth_source: None,
             replica_set: None,
             direct_connection: false,
+            ssh: None,
+            ssh_secret: None,
+            ssl: None,
+            color: None,
+            local_port: None,
         }
     }
 

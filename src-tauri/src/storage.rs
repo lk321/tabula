@@ -64,6 +64,10 @@ fn entry(service: &str, id: &str) -> AppResult<keyring::Entry> {
     keyring::Entry::new(service, id).map_err(AppError::storage)
 }
 
+pub fn ssh_account(id: &str) -> String {
+    format!("{id}:ssh")
+}
+
 pub fn get_password(service: &str, id: &str) -> AppResult<Option<String>> {
     match entry(service, id)?.get_password() {
         Ok(p) => Ok(Some(p)),
@@ -108,6 +112,11 @@ mod tests {
             auth_source: None,
             replica_set: None,
             direct_connection: false,
+            ssh: None,
+            ssh_secret: None,
+            ssl: None,
+            color: None,
+            local_port: None,
         }
     }
 
@@ -124,6 +133,22 @@ mod tests {
         let raw = fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
         assert!(!raw.contains("password"));
         assert!(!raw.contains("secret"));
+    }
+
+    #[test]
+    fn ssh_secret_never_reaches_file() {
+        let (dir, store) = store();
+        let mut input = config("a", "one", None);
+        input.ssh_secret = Some("tunnel-secret".to_owned());
+        store.upsert(input).unwrap();
+        let raw = fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+        assert!(!raw.contains("tunnel-secret"));
+        assert!(!raw.contains("sshSecret"));
+    }
+
+    #[test]
+    fn ssh_account_is_distinct_from_connection_id() {
+        assert_eq!(ssh_account("abc"), "abc:ssh");
     }
 
     #[test]

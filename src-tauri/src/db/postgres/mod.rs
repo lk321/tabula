@@ -6,6 +6,7 @@ mod structure;
 mod tls;
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -46,12 +47,14 @@ impl PostgresDriver {
             .unwrap_or_else(|| DEFAULT_DATABASE.to_owned());
         let lenient = match config.ssl_mode {
             SslMode::Disabled => false,
-            SslMode::Preferred => true,
+            SslMode::Preferred => {
+                !tls::has_ca(config.ssl.as_ref()) || config.trust_server_certificate
+            }
             SslMode::Required => config.trust_server_certificate,
         };
         let mut base = Config::new();
         base.host(&config.host)
-            .port(config.port)
+            .port(config.local_port.unwrap_or(config.port))
             .user(&config.username)
             .application_name(APPLICATION_NAME)
             .connect_timeout(CONNECT_TIMEOUT)
@@ -60,12 +63,15 @@ impl PostgresDriver {
                 SslMode::Preferred => tokio_postgres::config::SslMode::Prefer,
                 SslMode::Required => tokio_postgres::config::SslMode::Require,
             });
+        if config.local_port.is_some() {
+            base.hostaddr(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        }
         if let Some(password) = &config.password {
             base.password(password);
         }
         Ok(Self {
             base,
-            tls: tls::connector(lenient)?,
+            tls: tls::connector(lenient, config.ssl.as_ref())?,
             default_database,
             pools: Mutex::new(HashMap::new()),
         })

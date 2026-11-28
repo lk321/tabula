@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { useTabs } from "@/features/workspace/tabs";
-import { errorMessage, ipc, queryKeys } from "@/lib/ipc";
+import { errorMessage, hostKeyIssue, ipc, queryKeys } from "@/lib/ipc";
 import type { ConnectionInput } from "@/types/ipc";
 
 export function useSaveConnection(onSaved: () => void) {
@@ -26,7 +26,7 @@ export function useTestConnection() {
       toast.success(`Connected · ${info.product} ${info.version}`);
     },
     onError: (error) => {
-      toast.error(errorMessage(error));
+      if (hostKeyIssue(error) === null) toast.error(errorMessage(error));
     },
   });
 }

@@ -40,6 +40,11 @@ fn env_config() -> Option<ConnectionConfig> {
         auth_source: None,
         replica_set: None,
         direct_connection: false,
+        ssh: None,
+        ssh_secret: None,
+        ssl: None,
+        color: None,
+        local_port: None,
     })
 }
 
@@ -490,6 +495,11 @@ async fn guard_dialect_does_not_need_a_server() {
         auth_source: None,
         replica_set: None,
         direct_connection: false,
+        ssh: None,
+        ssh_secret: None,
+        ssl: None,
+        color: None,
+        local_port: None,
     });
     config.port = 1;
     let driver = PostgresDriver::new(&config).unwrap();

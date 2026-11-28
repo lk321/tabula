@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex as StdMutex, MutexGuard, PoisonError};
 
@@ -6,20 +7,37 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::db::driver::{SharedDriver, create_driver};
+use crate::db::types::{ConnectionConfig, Engine};
 use crate::error::{AppError, AppResult};
 use crate::history::HistoryStore;
 use crate::saved_queries::SavedQueryStore;
 use crate::session::SessionStore;
+use crate::ssh::{KnownHosts, Tunnel};
 use crate::storage::{self, ConnectionStore};
 
 type RunningMap = HashMap<String, (u64, CancellationToken)>;
+
+struct LiveConnection {
+    driver: SharedDriver,
+    tunnel: Option<Tunnel>,
+}
+
+impl LiveConnection {
+    async fn close(self) {
+        self.driver.close().await;
+        if let Some(tunnel) = self.tunnel {
+            tunnel.close().await;
+        }
+    }
+}
 
 pub struct AppState {
     pub store: Mutex<ConnectionStore>,
     pub saved: Mutex<SavedQueryStore>,
     pub history: HistoryStore,
     pub session: SessionStore,
-    pub drivers: Mutex<HashMap<String, SharedDriver>>,
+    drivers: Mutex<HashMap<String, LiveConnection>>,
+    pub known_hosts: Arc<KnownHosts>,
     pub running: StdMutex<RunningMap>,
     next_ticket: AtomicU64,
     pub keyring_service: String,
@@ -31,6 +49,7 @@ impl AppState {
         saved: SavedQueryStore,
         history: HistoryStore,
         session: SessionStore,
+        known_hosts: KnownHosts,
         keyring_service: String,
     ) -> Self {
         Self {
@@ -39,6 +58,7 @@ impl AppState {
             history,
             session,
             drivers: Mutex::new(HashMap::new()),
+            known_hosts: Arc::new(known_hosts),
             running: StdMutex::new(HashMap::new()),
             next_ticket: AtomicU64::new(0),
             keyring_service,
@@ -46,16 +66,62 @@ impl AppState {
     }
 
     pub async fn driver(&self, id: &str) -> AppResult<SharedDriver> {
-        let mut drivers = self.drivers.lock().await;
-        if let Some(driver) = drivers.get(id) {
-            return Ok(driver.clone());
+        if let Some(live) = self.drivers.lock().await.get(id) {
+            return Ok(live.driver.clone());
         }
         let found = self.store.lock().await.get(id)?;
         let mut config = found.ok_or_else(|| AppError::not_found(format!("connection {id}")))?;
         config.password = storage::get_password(&self.keyring_service, id)?;
+        config.ssh_secret =
+            storage::get_password(&self.keyring_service, &storage::ssh_account(id))?;
+        let tunnel = self.open_tunnel(&mut config).await?;
         let driver = create_driver(config)?;
-        drivers.insert(id.to_string(), driver.clone());
+        let mut drivers = self.drivers.lock().await;
+        if let Some(existing) = drivers.get(id) {
+            let winner = existing.driver.clone();
+            drop(drivers);
+            LiveConnection { driver, tunnel }.close().await;
+            return Ok(winner);
+        }
+        drivers.insert(
+            id.to_string(),
+            LiveConnection {
+                driver: driver.clone(),
+                tunnel,
+            },
+        );
         Ok(driver)
+    }
+
+    pub async fn local_port(&self, id: &str) -> Option<u16> {
+        let drivers = self.drivers.lock().await;
+        drivers.get(id)?.tunnel.as_ref().map(Tunnel::local_port)
+    }
+
+    pub async fn open_tunnel(&self, config: &mut ConnectionConfig) -> AppResult<Option<Tunnel>> {
+        config.local_port = None;
+        let Some(ssh) = config
+            .ssh
+            .clone()
+            .filter(|_| config.engine != Engine::Sqlite)
+        else {
+            return Ok(None);
+        };
+        if config.host.contains('\\') {
+            return Err(AppError::connection(
+                "SSH tunnels do not support named SQL Server instances; use host and port",
+            ));
+        }
+        let tunnel = Tunnel::open(
+            &ssh,
+            config.ssh_secret.as_deref(),
+            &config.host,
+            config.port,
+            Arc::clone(&self.known_hosts),
+        )
+        .await?;
+        config.local_port = Some(tunnel.local_port());
+        Ok(Some(tunnel))
     }
 
     pub async fn production(&self, id: &str) -> AppResult<bool> {
@@ -95,8 +161,8 @@ impl AppState {
 
     pub async fn evict(&self, id: &str) {
         let removed = self.drivers.lock().await.remove(id);
-        if let Some(driver) = removed {
-            driver.close().await;
+        if let Some(live) = removed {
+            live.close().await;
         }
     }
 }
@@ -129,8 +195,9 @@ mod tests {
         let saved = SavedQueryStore::new(dir.path().to_path_buf());
         let history = HistoryStore::new(dir.path().join("history"));
         let session = SessionStore::new(dir.path().to_path_buf());
+        let hosts = KnownHosts::new(dir.path().to_path_buf());
         (
-            AppState::new(store, saved, history, session, "test".to_owned()),
+            AppState::new(store, saved, history, session, hosts, "test".to_owned()),
             dir,
         )
     }

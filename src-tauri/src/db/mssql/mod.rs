@@ -35,9 +35,9 @@ pub struct MssqlDriver {
 
 impl MssqlDriver {
     pub fn new(config: ConnectionConfig) -> AppResult<Self> {
-        let tiberius_config = build_config(&config);
-        let killer = TiberiusManager::new(tiberius_config.clone());
-        let (pool, failures) = build_pool(tiberius_config);
+        let tiberius_config = build_config(&config)?;
+        let killer = TiberiusManager::new(tiberius_config.clone(), config.local_port);
+        let (pool, failures) = build_pool(tiberius_config, config.local_port);
         let default_database = config.database.filter(|name| !name.is_empty());
         Ok(Self {
             default_database,
@@ -227,6 +227,11 @@ mod tests {
             ssl_mode: SslMode::Preferred,
             trust_server_certificate: true,
             production: false,
+            ssh: None,
+            ssh_secret: None,
+            ssl: None,
+            color: None,
+            local_port: None,
             file_path: None,
             connection_string: None,
             auth_source: None,

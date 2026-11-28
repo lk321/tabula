@@ -1,4 +1,13 @@
-import type { ConnectionConfig, ConnectionInput, Engine, SslMode } from "@/types/ipc";
+import type {
+  ConnectionColor,
+  ConnectionConfig,
+  ConnectionInput,
+  Engine,
+  SshAuth,
+  SshConfig,
+  SslFiles,
+  SslMode,
+} from "@/types/ipc";
 
 export const DEFAULT_PORTS: Record<Engine, number> = {
   mysql: 3306,
@@ -28,6 +37,16 @@ export function isSslMode(value: string): value is SslMode {
   return value === "disabled" || value === "preferred" || value === "required";
 }
 
+export const SSH_AUTH_OPTIONS: { value: SshAuth; label: string }[] = [
+  { value: "password", label: "Password" },
+  { value: "key", label: "Private key file" },
+  { value: "agent", label: "SSH agent" },
+];
+
+export function isSshAuth(value: string): value is SshAuth {
+  return value === "password" || value === "key" || value === "agent";
+}
+
 export interface ConnectionFormState {
   name: string;
   engine: Engine;
@@ -41,14 +60,41 @@ export interface ConnectionFormState {
   sslMode: SslMode;
   trustServerCertificate: boolean;
   production: boolean;
+  color: ConnectionColor | null;
+  sshEnabled: boolean;
+  sshHost: string;
+  sshPort: string;
+  sshUsername: string;
+  sshAuth: SshAuth;
+  sshKeyPath: string;
+  sshSecret: string;
+  caPath: string;
+  certPath: string;
+  keyPath: string;
 }
 
+export type FormTextField =
+  | "name"
+  | "host"
+  | "port"
+  | "username"
+  | "password"
+  | "database"
+  | "filePath"
+  | "sshHost"
+  | "sshPort"
+  | "sshUsername"
+  | "sshKeyPath"
+  | "sshSecret"
+  | "caPath"
+  | "certPath"
+  | "keyPath";
+
 export type ConnectionFormAction =
-  | {
-      type: "set";
-      field: "name" | "host" | "port" | "username" | "password" | "database" | "filePath";
-      value: string;
-    }
+  | { type: "set"; field: FormTextField; value: string }
+  | { type: "setColor"; color: ConnectionColor | null }
+  | { type: "setSshEnabled"; value: boolean }
+  | { type: "setSshAuth"; auth: SshAuth }
   | { type: "setEngine"; engine: Engine }
   | { type: "setSslMode"; sslMode: SslMode }
   | { type: "setTrustCertificate"; value: boolean }
@@ -70,6 +116,17 @@ export function initialFormState(connection: ConnectionConfig | null): Connectio
       sslMode: "preferred",
       trustServerCertificate: false,
       production: false,
+      color: null,
+      sshEnabled: false,
+      sshHost: "",
+      sshPort: "22",
+      sshUsername: "",
+      sshAuth: "password",
+      sshKeyPath: "",
+      sshSecret: "",
+      caPath: "",
+      certPath: "",
+      keyPath: "",
     };
   }
   return {
@@ -85,6 +142,17 @@ export function initialFormState(connection: ConnectionConfig | null): Connectio
     sslMode: connection.sslMode,
     trustServerCertificate: connection.trustServerCertificate,
     production: connection.production,
+    color: connection.color ?? null,
+    sshEnabled: Boolean(connection.ssh),
+    sshHost: connection.ssh?.host ?? "",
+    sshPort: String(connection.ssh?.port ?? 22),
+    sshUsername: connection.ssh?.username ?? "",
+    sshAuth: connection.ssh?.auth ?? "password",
+    sshKeyPath: connection.ssh?.keyPath ?? "",
+    sshSecret: "",
+    caPath: connection.ssl?.caPath ?? "",
+    certPath: connection.ssl?.certPath ?? "",
+    keyPath: connection.ssl?.keyPath ?? "",
   };
 }
 
@@ -109,6 +177,12 @@ export function connectionFormReducer(
       return { ...state, trustServerCertificate: action.value };
     case "setProduction":
       return { ...state, production: action.value };
+    case "setColor":
+      return { ...state, color: action.color };
+    case "setSshEnabled":
+      return { ...state, sshEnabled: action.value };
+    case "setSshAuth":
+      return { ...state, sshAuth: action.auth, sshSecret: "" };
     case "setClearPassword":
       return {
         ...state,
@@ -125,7 +199,55 @@ export function validateForm(state: ConnectionFormState): string | null {
   if (!state.username.trim()) return "Username is required";
   const port = Number(state.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return "Port must be 1-65535";
+  return validateSsh(state) ?? validateSsl(state);
+}
+
+function validateSsh(state: ConnectionFormState): string | null {
+  if (!state.sshEnabled) return null;
+  if (!state.sshHost.trim()) return "SSH host is required";
+  if (!state.sshUsername.trim()) return "SSH username is required";
+  const port = Number(state.sshPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return "SSH port must be 1-65535";
+  if (state.sshAuth === "key" && !state.sshKeyPath.trim())
+    return "SSH private key file is required";
   return null;
+}
+
+function validateSsl(state: ConnectionFormState): string | null {
+  const hasCert = state.certPath.trim() !== "";
+  const hasKey = state.keyPath.trim() !== "";
+  return hasCert === hasKey ? null : "Client certificate and key must be set together";
+}
+
+function nonEmpty(value: string): string | null {
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+export function sshConfigOf(state: ConnectionFormState): SshConfig | null {
+  if (!state.sshEnabled) return null;
+  return {
+    host: state.sshHost.trim(),
+    port: Number(state.sshPort),
+    username: state.sshUsername.trim(),
+    auth: state.sshAuth,
+    keyPath: state.sshAuth === "key" ? nonEmpty(state.sshKeyPath) : null,
+  };
+}
+
+export function sslFilesOf(state: ConnectionFormState): SslFiles | null {
+  const files = {
+    caPath: nonEmpty(state.caPath),
+    certPath: nonEmpty(state.certPath),
+    keyPath: nonEmpty(state.keyPath),
+  };
+  return files.caPath === null && files.certPath === null && files.keyPath === null ? null : files;
+}
+
+export function sshSecretValue(state: ConnectionFormState, editing: boolean): string | null {
+  if (!state.sshEnabled || state.sshAuth === "agent") return null;
+  if (editing && state.sshSecret === "") return null;
+  return state.sshSecret;
 }
 
 function passwordValue(state: ConnectionFormState, editing: boolean): string | null {
@@ -152,6 +274,10 @@ export function toConnectionInput(
       production: state.production,
       filePath: state.filePath.trim(),
       password: null,
+      ssh: null,
+      ssl: null,
+      color: state.color,
+      sshSecret: null,
     };
   }
   const database = state.database.trim();
@@ -168,6 +294,10 @@ export function toConnectionInput(
     production: state.production,
     filePath: null,
     password: passwordValue(state, connection !== null),
+    ssh: sshConfigOf(state),
+    ssl: sslFilesOf(state),
+    color: state.color,
+    sshSecret: sshSecretValue(state, connection !== null),
   };
 }
 

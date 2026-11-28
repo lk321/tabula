@@ -11,6 +11,7 @@ import type {
   DocumentQuery,
   GuardWarning,
   HistoryEntry,
+  KnownHost,
   ObjectRef,
   Page,
   QueryOptions,
@@ -30,6 +31,11 @@ export const ipc = {
   deleteConnection: (id: string) => invoke<null>("delete_connection", { id }),
   testConnection: (input: ConnectionInput) => invoke<ServerInfo>("test_connection", { input }),
   disconnect: (id: string) => invoke<null>("disconnect", { id }),
+  trustHostKey: (host: string, port: number, fingerprint: string) =>
+    invoke<null>("trust_host_key", { host, port, fingerprint }),
+  listKnownHosts: () => invoke<KnownHost[]>("list_known_hosts"),
+  removeKnownHost: (host: string, port: number) =>
+    invoke<null>("remove_known_host", { host, port }),
   getDatabases: (connectionId: string) => invoke<DatabaseInfo[]>("get_databases", { connectionId }),
   getTables: (connectionId: string, database: string) =>
     invoke<DbObject[]>("get_tables", { connectionId, database }),
@@ -73,6 +79,8 @@ const ERROR_KINDS = new Set<unknown>([
   "storage",
   "cancelled",
   "guard",
+  "hostKeyUnknown",
+  "hostKeyChanged",
 ]);
 
 export function isAppError(error: unknown): error is AppError {
@@ -86,6 +94,21 @@ export function isAppError(error: unknown): error is AppError {
   );
 }
 
+export interface HostKeyIssue {
+  kind: "hostKeyUnknown" | "hostKeyChanged";
+  host: string;
+  port: number;
+  fingerprint: string;
+}
+
+export function hostKeyIssue(error: unknown): HostKeyIssue | null {
+  if (!isAppError(error)) return null;
+  if (error.kind !== "hostKeyUnknown" && error.kind !== "hostKeyChanged") return null;
+  const { host, port, fingerprint } = error;
+  if (host === undefined || port === undefined || fingerprint === undefined) return null;
+  return { kind: error.kind, host, port, fingerprint };
+}
+
 export function errorMessage(error: unknown): string {
   if (isAppError(error)) return error.message;
   if (error instanceof Error) return error.message;
@@ -94,6 +117,7 @@ export function errorMessage(error: unknown): string {
 
 export const queryKeys = {
   connections: ["connections"] as const,
+  knownHosts: ["knownHosts"] as const,
   savedQueries: ["savedQueries"] as const,
   session: ["session"] as const,
   history: (connectionId: string, term: string) => ["history", connectionId, term] as const,

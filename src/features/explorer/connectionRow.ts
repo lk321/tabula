@@ -1,5 +1,6 @@
 import type { ConnectionConfig } from "@/types/ipc";
 
+import { connectionIconClass } from "../connections/connectionColor";
 import { engineLabel } from "../connections/connectionForm";
 
 export function connectionRowProps(connection: ConnectionConfig) {
@@ -8,7 +9,7 @@ export function connectionRowProps(connection: ConnectionConfig) {
     trailing: engineLabel(connection.engine),
     trailingOnHover: true,
     title: connection.production ? `${address} · Production` : address,
-    iconClassName: connection.production ? "text-red-400/80" : undefined,
+    iconClassName: connectionIconClass(connection),
     emphasis: true,
   };
 }

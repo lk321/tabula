@@ -1,3 +1,4 @@
+import { HostKeyPrompt } from "@/features/connections/HostKeyPrompt";
 import { useConnectionsQuery } from "@/lib/queries";
 import type { ConnectionConfig } from "@/types/ipc";
 
@@ -14,6 +15,7 @@ export function ObjectExplorer({
 
   return (
     <TreeContainer>
+      <HostKeyPrompt connections={connections.data ?? []} onEditConnection={onEditConnection} />
       <TreeStatus
         level={0}
         loading={connections.isPending}

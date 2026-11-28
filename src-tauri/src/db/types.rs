@@ -23,6 +23,54 @@ pub enum SslMode {
     Required,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SshAuth {
+    Password,
+    Key,
+    Agent,
+}
+
+fn default_ssh_port() -> u16 {
+    22
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfig {
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    pub username: String,
+    pub auth: SshAuth,
+    #[serde(default)]
+    pub key_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SslFiles {
+    #[serde(default)]
+    pub ca_path: Option<String>,
+    #[serde(default)]
+    pub cert_path: Option<String>,
+    #[serde(default)]
+    pub key_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionColor {
+    Blue,
+    Green,
+    Yellow,
+    Orange,
+    Purple,
+    Pink,
+    Teal,
+    Gray,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionConfig {
@@ -49,6 +97,15 @@ pub struct ConnectionConfig {
     pub replica_set: Option<String>,
     #[serde(default)]
     pub direct_connection: bool,
+    pub ssh: Option<SshConfig>,
+    #[serde(default, skip_serializing)]
+    pub ssh_secret: Option<String>,
+    #[serde(default)]
+    pub ssl: Option<SslFiles>,
+    #[serde(default)]
+    pub color: Option<ConnectionColor>,
+    #[serde(skip)]
+    pub local_port: Option<u16>,
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -73,6 +130,14 @@ impl fmt::Debug for ConnectionConfig {
             .field("auth_source", &self.auth_source)
             .field("replica_set", &self.replica_set)
             .field("direct_connection", &self.direct_connection)
+            .field("ssh", &self.ssh)
+            .field(
+                "ssh_secret",
+                &self.ssh_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("ssl", &self.ssl)
+            .field("color", &self.color)
+            .field("local_port", &self.local_port)
             .finish()
     }
 }
@@ -413,5 +478,69 @@ mod tests {
                 .get("password")
                 .is_none()
         );
+    }
+
+    fn ssh_config_json() -> serde_json::Value {
+        serde_json::json!({
+            "id": "1", "name": "tunnelled", "engine": "postgres", "host": "db", "port": 5432,
+            "username": "app", "database": null, "sslMode": "required",
+            "trustServerCertificate": false, "color": "teal",
+            "ssh": {"host": "bastion", "username": "ops", "auth": "key", "keyPath": "/k"},
+            "sshSecret": "hunter2",
+            "ssl": {"caPath": "/ca.pem", "certPath": "/c.pem", "keyPath": "/k.pem"}
+        })
+    }
+
+    #[test]
+    fn ssh_ssl_and_color_round_trip() {
+        let config: ConnectionConfig = serde_json::from_value(ssh_config_json()).unwrap();
+        let ssh = config.ssh.as_ref().unwrap();
+        assert_eq!(ssh.port, 22);
+        assert_eq!(ssh.auth, SshAuth::Key);
+        assert_eq!(ssh.key_path.as_deref(), Some("/k"));
+        assert_eq!(config.color, Some(ConnectionColor::Teal));
+        assert_eq!(
+            config.ssl.as_ref().unwrap().ca_path.as_deref(),
+            Some("/ca.pem")
+        );
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["color"], "teal");
+        assert_eq!(json["ssh"]["auth"], "key");
+        assert_eq!(json["ssl"]["certPath"], "/c.pem");
+    }
+
+    #[test]
+    fn legacy_config_has_no_ssh_ssl_or_color() {
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "1", "name": "old", "engine": "mysql", "host": "db", "port": 3306,
+            "username": "root", "database": null, "sslMode": "preferred",
+            "trustServerCertificate": false
+        }))
+        .unwrap();
+        assert!(config.ssh.is_none() && config.ssl.is_none() && config.color.is_none());
+        assert!(config.ssh_secret.is_none() && config.local_port.is_none());
+    }
+
+    #[test]
+    fn ssh_secret_never_serialized_and_redacted_in_debug() {
+        let mut config: ConnectionConfig = serde_json::from_value(ssh_config_json()).unwrap();
+        assert_eq!(config.ssh_secret.as_deref(), Some("hunter2"));
+        config.local_port = Some(1);
+        let text = serde_json::to_string(&config).unwrap();
+        assert!(!text.contains("hunter2") && !text.contains("sshSecret"));
+        assert!(!text.contains("localPort"));
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("hunter2"));
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn color_rejects_unknown_values() {
+        assert!(serde_json::from_value::<ConnectionColor>(serde_json::json!("red")).is_err());
+        for name in [
+            "blue", "green", "yellow", "orange", "purple", "pink", "teal", "gray",
+        ] {
+            assert!(serde_json::from_value::<ConnectionColor>(serde_json::json!(name)).is_ok());
+        }
     }
 }

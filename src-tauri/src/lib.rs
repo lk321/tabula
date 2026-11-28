@@ -5,6 +5,7 @@ pub mod guard;
 pub mod history;
 pub mod saved_queries;
 pub mod session;
+pub mod ssh;
 pub mod state;
 pub mod storage;
 
@@ -31,6 +32,7 @@ pub fn run() {
                 saved_queries::SavedQueryStore::new(dir.clone()),
                 history::HistoryStore::new(dir.join("history")),
                 session::SessionStore::new(dir.clone()),
+                ssh::KnownHosts::new(dir.clone()),
                 service,
             ));
             Ok(())
@@ -41,6 +43,9 @@ pub fn run() {
             connections::delete_connection,
             connections::test_connection,
             connections::disconnect,
+            connections::trust_host_key,
+            connections::list_known_hosts,
+            connections::remove_known_host,
             explorer::get_databases,
             explorer::get_tables,
             explorer::get_columns,

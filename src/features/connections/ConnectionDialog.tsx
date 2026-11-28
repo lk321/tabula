@@ -1,4 +1,4 @@
-import { useReducer } from "react";
+import { useReducer, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -9,28 +9,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { hostKeyIssue } from "@/lib/ipc";
 import type { ConnectionConfig } from "@/types/ipc";
 
 import {
   connectionFormReducer,
-  ENGINE_OPTIONS,
   initialFormState,
-  isEngine,
   toConnectionInput,
   validateForm,
 } from "./connectionForm";
-import { Field } from "./Field";
-import { FileSection } from "./FileSection";
-import { SecuritySection } from "./SecuritySection";
-import { ServerFields } from "./ServerFields";
+import { GeneralTab } from "./GeneralTab";
+import { promptHostKey } from "./hostKeyStore";
+import { SshSection } from "./SshSection";
+import { SslSection } from "./SslSection";
 import { useSaveConnection, useTestConnection } from "./useConnectionMutations";
 
 interface ConnectionDialogProps {
@@ -47,11 +39,29 @@ function ConnectionForm({
   onClose: () => void;
 }) {
   const [form, dispatch] = useReducer(connectionFormReducer, connection, initialFormState);
+  const [selectedTab, setSelectedTab] = useState("general");
   const save = useSaveConnection(onClose);
   const test = useTestConnection();
   const editing = connection !== null;
   const error = validateForm(form);
   const busy = save.isPending || test.isPending;
+  const tab = form.engine === "sqlite" ? "general" : selectedTab;
+
+  const runTest = () => {
+    test.mutate(toConnectionInput(form, connection), {
+      onError: (failure) => {
+        const issue = hostKeyIssue(failure);
+        if (issue === null) return;
+        promptHostKey({
+          issue,
+          onTrusted: runTest,
+          onManage: () => {
+            setSelectedTab("ssh");
+          },
+        });
+      },
+    });
+  };
 
   return (
     <form
@@ -61,50 +71,27 @@ function ConnectionForm({
         if (error === null) save.mutate(toConnectionInput(form, connection));
       }}
     >
-      <Field label="Name" id="conn-name">
-        <Input
-          id="conn-name"
-          value={form.name}
-          onChange={(e) => {
-            dispatch({ type: "set", field: "name", value: e.target.value });
-          }}
-        />
-      </Field>
-      <Field label="Engine" id="conn-engine">
-        <Select
-          value={form.engine}
-          onValueChange={(value) => {
-            if (isEngine(value)) dispatch({ type: "setEngine", engine: value });
-          }}
-        >
-          <SelectTrigger id="conn-engine" className="w-full">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {ENGINE_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Field>
-      {form.engine === "sqlite" ? (
-        <FileSection form={form} dispatch={dispatch} />
-      ) : (
-        <ServerFields form={form} dispatch={dispatch} editing={editing} />
-      )}
-      <SecuritySection form={form} dispatch={dispatch} />
+      <Tabs value={tab} onValueChange={setSelectedTab}>
+        {form.engine !== "sqlite" && (
+          <TabsList className="w-full">
+            <TabsTrigger value="general">General</TabsTrigger>
+            <TabsTrigger value="ssh">SSH</TabsTrigger>
+            <TabsTrigger value="ssl">SSL</TabsTrigger>
+          </TabsList>
+        )}
+        <TabsContent value="general" className="pt-3">
+          <GeneralTab form={form} dispatch={dispatch} editing={editing} />
+        </TabsContent>
+        <TabsContent value="ssh" className="pt-3">
+          <SshSection form={form} dispatch={dispatch} editing={editing} />
+        </TabsContent>
+        <TabsContent value="ssl" className="pt-3">
+          <SslSection form={form} dispatch={dispatch} />
+        </TabsContent>
+      </Tabs>
       <div className="text-destructive h-4 text-xs">{error}</div>
       <DialogFooter>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={busy || error !== null}
-          onClick={() => {
-            test.mutate(toConnectionInput(form, connection));
-          }}
-        >
+        <Button type="button" variant="outline" disabled={busy || error !== null} onClick={runTest}>
           Test
         </Button>
         <Button type="button" variant="ghost" onClick={onClose}>
@@ -121,7 +108,7 @@ function ConnectionForm({
 export function ConnectionDialog({ open, onOpenChange, connection }: ConnectionDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{connection ? "Edit connection" : "New connection"}</DialogTitle>
           <DialogDescription>Configure access to a database server.</DialogDescription>

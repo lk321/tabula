@@ -10,6 +10,7 @@ use tokio::sync::Notify;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 use crate::db::types::{ConnectionConfig, SslMode};
+use crate::error::{AppError, AppResult};
 
 pub type MssqlClient = Client<Compat<TcpStream>>;
 
@@ -99,17 +100,23 @@ impl DerefMut for MssqlConn {
 pub struct TiberiusManager {
     config: Config,
     failures: Arc<Failures>,
+    tunnel_port: Option<u16>,
 }
 
 impl TiberiusManager {
-    pub fn new(config: Config) -> Self {
+    pub fn new(config: Config, tunnel_port: Option<u16>) -> Self {
         Self {
             config,
             failures: Arc::new(Failures::default()),
+            tunnel_port,
         }
     }
 
     async fn open(&self) -> Result<MssqlClient, Error> {
+        if let Some(port) = self.tunnel_port {
+            let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
+            return handshake(self.config.clone(), tcp).await;
+        }
         let tcp = TcpStream::connect_named(&self.config).await?;
         match handshake(self.config.clone(), tcp).await {
             Err(Error::Routing { host, port }) => {
@@ -154,7 +161,7 @@ impl ManageConnection for TiberiusManager {
     }
 }
 
-pub fn build_config(connection: &ConnectionConfig) -> Config {
+pub fn build_config(connection: &ConnectionConfig) -> AppResult<Config> {
     let mut config = Config::new();
     if let Some((host, instance)) = connection.host.split_once('\\') {
         config.host(host);
@@ -178,12 +185,24 @@ pub fn build_config(connection: &ConnectionConfig) -> Config {
     });
     if connection.trust_server_certificate {
         config.trust_cert();
+    } else if let Some(ca_path) = connection
+        .ssl
+        .as_ref()
+        .and_then(|files| files.ca_path.as_deref())
+        .filter(|path| !path.is_empty())
+    {
+        std::fs::metadata(ca_path)
+            .map_err(|error| AppError::connection(format!("CA certificate {ca_path}: {error}")))?;
+        config.trust_cert_ca(ca_path);
     }
-    config
+    Ok(config)
 }
 
-pub fn build_pool(config: Config) -> (Pool<TiberiusManager>, Arc<Failures>) {
-    let manager = TiberiusManager::new(config);
+pub fn build_pool(
+    config: Config,
+    tunnel_port: Option<u16>,
+) -> (Pool<TiberiusManager>, Arc<Failures>) {
+    let manager = TiberiusManager::new(config, tunnel_port);
     let failures = Arc::clone(&manager.failures);
     let pool = Pool::builder()
         .max_size(MAX_POOL_SIZE)

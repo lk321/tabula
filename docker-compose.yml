@@ -28,3 +28,18 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: tabula
     ports:
       - "27018:27017"
+  openssh:
+    image: lscr.io/linuxserver/openssh-server:latest
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      PASSWORD_ACCESS: "true"
+      USER_NAME: tabula
+      USER_PASSWORD: tabula
+      PUBLIC_KEY_FILE: /keys/test_ed25519.pub
+      DOCKER_MODS: linuxserver/mods:openssh-server-ssh-tunnel
+    volumes:
+      - ./src-tauri/tests/fixtures/ssh/test_ed25519.pub:/keys/test_ed25519.pub:ro
+      - ./src-tauri/tests/fixtures/ssh/relax-sshd.sh:/custom-cont-init.d/10-relax-sshd.sh:ro
+    ports:
+      - "2222:2222"
