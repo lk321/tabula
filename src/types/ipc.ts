@@ -14,6 +14,10 @@ export interface ConnectionConfig {
   trustServerCertificate: boolean;
   production: boolean;
   filePath?: string | null;
+  connectionString?: string | null;
+  authSource?: string | null;
+  replicaSet?: string | null;
+  directConnection?: boolean;
 }
 
 export interface ConnectionInput extends ConnectionConfig {
@@ -98,11 +102,29 @@ export interface ResultColumn {
 
 export type CellValue = string | number | boolean | null;
 
+export type JsonValue =
+  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
 export interface ResultSet {
   columns: ResultColumn[];
   rows: CellValue[][];
   rowsAffected: number | null;
   hasMore: boolean;
+  documents?: JsonValue[];
+}
+
+export type QueryLanguage = "sql" | "mongo";
+
+export interface Capabilities {
+  queryLanguage: QueryLanguage;
+  filterBar: boolean;
+  structure: boolean;
+}
+
+export interface DocumentQuery {
+  filter?: string | null;
+  projection?: string | null;
+  sort?: string | null;
 }
 
 export interface QueryOutcome {

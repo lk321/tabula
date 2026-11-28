@@ -12,6 +12,7 @@ pub enum Engine {
     Mssql,
     Postgres,
     Sqlite,
+    Mongo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +41,14 @@ pub struct ConnectionConfig {
     pub production: bool,
     #[serde(default)]
     pub file_path: Option<String>,
+    #[serde(default)]
+    pub connection_string: Option<String>,
+    #[serde(default)]
+    pub auth_source: Option<String>,
+    #[serde(default)]
+    pub replica_set: Option<String>,
+    #[serde(default)]
+    pub direct_connection: bool,
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -57,6 +66,13 @@ impl fmt::Debug for ConnectionConfig {
             .field("trust_server_certificate", &self.trust_server_certificate)
             .field("production", &self.production)
             .field("file_path", &self.file_path)
+            .field(
+                "connection_string",
+                &self.connection_string.as_ref().map(|_| "<redacted>"),
+            )
+            .field("auth_source", &self.auth_source)
+            .field("replica_set", &self.replica_set)
+            .field("direct_connection", &self.direct_connection)
             .finish()
     }
 }
@@ -179,6 +195,8 @@ pub struct ResultSet {
     pub rows: Vec<Vec<Value>>,
     pub rows_affected: Option<u64>,
     pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documents: Option<Vec<serde_json::Value>>,
 }
 
 impl ResultSet {
@@ -190,6 +208,7 @@ impl ResultSet {
             rows,
             rows_affected: None,
             has_more,
+            documents: None,
         }
     }
 
@@ -199,6 +218,7 @@ impl ResultSet {
             rows: Vec::new(),
             rows_affected: Some(rows_affected),
             has_more: false,
+            documents: None,
         }
     }
 }
@@ -248,6 +268,32 @@ pub struct GuardWarning {
 pub struct Page {
     pub offset: u64,
     pub limit: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryLanguage {
+    Sql,
+    Mongo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    pub query_language: QueryLanguage,
+    pub filter_bar: bool,
+    pub structure: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentQuery {
+    #[serde(default)]
+    pub filter: Option<String>,
+    #[serde(default)]
+    pub projection: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
 }
 
 #[cfg(test)]
@@ -307,6 +353,49 @@ mod tests {
         assert_eq!(options.query_id, "q1");
         assert!(options.confirmed);
         assert!(!options.cancel.is_cancelled());
+    }
+
+    #[test]
+    fn legacy_config_has_no_mongo_fields() {
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "1", "name": "old", "engine": "mysql", "host": "db", "port": 3306,
+            "username": "root", "database": null, "sslMode": "preferred",
+            "trustServerCertificate": false
+        }))
+        .unwrap();
+        assert!(config.connection_string.is_none());
+        assert!(config.auth_source.is_none());
+        assert!(config.replica_set.is_none());
+        assert!(!config.direct_connection);
+    }
+
+    #[test]
+    fn mongo_config_round_trips() {
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "1", "name": "m", "engine": "mongo", "host": "h", "port": 27017,
+            "username": "", "database": null, "sslMode": "disabled",
+            "trustServerCertificate": false, "connectionString": "mongodb://h",
+            "authSource": "admin", "replicaSet": "rs0", "directConnection": true
+        }))
+        .unwrap();
+        assert_eq!(config.engine, Engine::Mongo);
+        assert_eq!(config.replica_set.as_deref(), Some("rs0"));
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["connectionString"], "mongodb://h");
+        assert_eq!(json["directConnection"], true);
+    }
+
+    #[test]
+    fn capabilities_serialize_camel_case() {
+        let caps = Capabilities {
+            query_language: QueryLanguage::Mongo,
+            filter_bar: true,
+            structure: false,
+        };
+        assert_eq!(
+            serde_json::to_value(caps).unwrap(),
+            serde_json::json!({"queryLanguage": "mongo", "filterBar": true, "structure": false})
+        );
     }
 
     #[test]

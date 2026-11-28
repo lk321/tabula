@@ -3,9 +3,11 @@ use std::time::Instant;
 use tauri::State;
 
 use crate::db::driver::DatabaseDriver;
-use crate::db::types::{GuardWarning, ObjectRef, Page, QueryOptions, QueryOutcome, ResultSet};
+use crate::db::types::{
+    Capabilities, DocumentQuery, GuardWarning, ObjectRef, Page, QueryOptions, QueryOutcome,
+    ResultSet,
+};
 use crate::error::{AppError, AppResult};
-use crate::guard;
 use crate::history::{HistoryEntry, HistoryStatus, HistoryStore};
 use crate::state::AppState;
 
@@ -31,7 +33,7 @@ pub async fn execute_guarded(
     options: &QueryOptions,
     production: bool,
 ) -> AppResult<Vec<ResultSet>> {
-    let warnings = guard::analyze(sql, driver.dialect(), production);
+    let warnings = driver.analyze(sql, production);
     if !warnings.is_empty() && !options.confirmed {
         return Err(AppError::guard(format!(
             "{} statement(s) need confirmation",
@@ -130,7 +132,7 @@ pub async fn check_query(
 ) -> AppResult<Vec<GuardWarning>> {
     let production = state.production(&connection_id).await?;
     let driver = state.driver(&connection_id).await?;
-    Ok(guard::analyze(&sql, driver.dialect(), production))
+    Ok(driver.analyze(&sql, production))
 }
 
 #[tauri::command]
@@ -151,6 +153,30 @@ pub async fn fetch_rows(
         .driver(&connection_id)
         .await?
         .fetch_rows(&object, page)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_capabilities(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> AppResult<Capabilities> {
+    Ok(state.driver(&connection_id).await?.capabilities())
+}
+
+#[tauri::command]
+pub async fn fetch_documents(
+    state: State<'_, AppState>,
+    connection_id: String,
+    object: ObjectRef,
+    spec: DocumentQuery,
+    page: Page,
+) -> AppResult<ResultSet> {
+    let page = clamp_page(page);
+    state
+        .driver(&connection_id)
+        .await?
+        .fetch_documents(&object, &spec, page)
         .await
 }
 

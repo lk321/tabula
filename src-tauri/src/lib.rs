@@ -12,8 +12,13 @@ use tauri::Manager;
 
 use commands::{connections, explorer, export, query, saved};
 
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_crypto_provider();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -43,6 +48,8 @@ pub fn run() {
             explorer::search_objects,
             query::execute_query,
             query::fetch_rows,
+            query::fetch_documents,
+            query::get_capabilities,
             query::check_query,
             query::cancel_query,
             saved::list_saved_queries,
@@ -56,4 +63,18 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_provider_is_installed_once_and_tls_configs_build() {
+        super::install_crypto_provider();
+        super::install_crypto_provider();
+        let roots = rustls::RootCertStore::empty();
+        let _config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
 }

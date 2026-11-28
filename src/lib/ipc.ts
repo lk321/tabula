@@ -2,11 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type {
   AppError,
+  Capabilities,
   ColumnInfo,
   ConnectionConfig,
   ConnectionInput,
   DatabaseInfo,
   DbObject,
+  DocumentQuery,
   GuardWarning,
   HistoryEntry,
   ObjectRef,
@@ -39,6 +41,10 @@ export const ipc = {
     invoke<QueryOutcome>("execute_query", { connectionId, sql, options }),
   fetchRows: (connectionId: string, object: ObjectRef, page: Page) =>
     invoke<ResultSet>("fetch_rows", { connectionId, object, page }),
+  fetchDocuments: (connectionId: string, object: ObjectRef, spec: DocumentQuery, page: Page) =>
+    invoke<ResultSet>("fetch_documents", { connectionId, object, spec, page }),
+  getCapabilities: (connectionId: string) =>
+    invoke<Capabilities>("get_capabilities", { connectionId }),
   checkQuery: (connectionId: string, sql: string) =>
     invoke<GuardWarning[]>("check_query", { connectionId, sql }),
   cancelQuery: (queryId: string) => invoke<null>("cancel_query", { queryId }),
@@ -93,6 +99,7 @@ export const queryKeys = {
   history: (connectionId: string, term: string) => ["history", connectionId, term] as const,
   historyOf: (connectionId: string) => ["history", connectionId] as const,
   connection: (connectionId: string) => ["connection", connectionId] as const,
+  capabilities: (connectionId: string) => ["connection", connectionId, "capabilities"] as const,
   databases: (connectionId: string) => ["connection", connectionId, "databases"] as const,
   tables: (connectionId: string, database: string) =>
     ["connection", connectionId, "tables", database] as const,

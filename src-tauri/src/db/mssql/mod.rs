@@ -228,6 +228,10 @@ mod tests {
             trust_server_certificate: true,
             production: false,
             file_path: None,
+            connection_string: None,
+            auth_source: None,
+            replica_set: None,
+            direct_connection: false,
         }
     }
 

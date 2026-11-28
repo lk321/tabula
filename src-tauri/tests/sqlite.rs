@@ -25,6 +25,10 @@ fn config(path: &std::path::Path) -> ConnectionConfig {
         trust_server_certificate: false,
         production: false,
         file_path: Some(path.to_string_lossy().into_owned()),
+        connection_string: None,
+        auth_source: None,
+        replica_set: None,
+        direct_connection: false,
     }
 }
 

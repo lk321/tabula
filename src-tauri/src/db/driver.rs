@@ -3,15 +3,18 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use sqlparser::dialect::Dialect;
 
+use super::mongo::MongoDriver;
 use super::mssql::MssqlDriver;
 use super::mysql::MySqlDriver;
 use super::postgres::PostgresDriver;
 use super::sqlite::SqliteDriver;
 use super::types::{
-    ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, Engine, ObjectRef, Page, QueryOptions,
-    ResultSet, ServerInfo, TableStructure,
+    Capabilities, ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, DocumentQuery, Engine,
+    GuardWarning, ObjectRef, Page, QueryLanguage, QueryOptions, ResultSet, ServerInfo,
+    TableStructure,
 };
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
+use crate::guard;
 
 #[async_trait]
 pub trait DatabaseDriver: Send + Sync {
@@ -25,6 +28,27 @@ pub trait DatabaseDriver: Send + Sync {
     async fn search_objects(&self, term: &str, limit: u32) -> AppResult<Vec<DbObject>>;
     fn dialect(&self) -> &'static dyn Dialect;
     async fn close(&self);
+
+    fn analyze(&self, text: &str, production: bool) -> Vec<GuardWarning> {
+        guard::analyze(text, self.dialect(), production)
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            query_language: QueryLanguage::Sql,
+            filter_bar: false,
+            structure: true,
+        }
+    }
+
+    async fn fetch_documents(
+        &self,
+        _object: &ObjectRef,
+        _spec: &DocumentQuery,
+        _page: Page,
+    ) -> AppResult<ResultSet> {
+        Err(AppError::query("document queries are not supported"))
+    }
 }
 
 pub type SharedDriver = Arc<dyn DatabaseDriver>;
@@ -35,5 +59,6 @@ pub fn create_driver(config: ConnectionConfig) -> AppResult<SharedDriver> {
         Engine::Mssql => Ok(Arc::new(MssqlDriver::new(config)?)),
         Engine::Postgres => Ok(Arc::new(PostgresDriver::new(&config)?)),
         Engine::Sqlite => Ok(Arc::new(SqliteDriver::new(&config)?)),
+        Engine::Mongo => Ok(Arc::new(MongoDriver::new(config)?)),
     }
 }
