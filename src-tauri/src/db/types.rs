@@ -10,6 +10,8 @@ use super::value::Value;
 pub enum Engine {
     Mysql,
     Mssql,
+    Postgres,
+    Sqlite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +38,8 @@ pub struct ConnectionConfig {
     pub trust_server_certificate: bool,
     #[serde(default)]
     pub production: bool,
+    #[serde(default)]
+    pub file_path: Option<String>,
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -52,6 +56,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("ssl_mode", &self.ssl_mode)
             .field("trust_server_certificate", &self.trust_server_certificate)
             .field("production", &self.production)
+            .field("file_path", &self.file_path)
             .finish()
     }
 }
@@ -231,6 +236,23 @@ mod tests {
         }))
         .unwrap();
         assert!(!config.production);
+        assert!(config.file_path.is_none());
+    }
+
+    #[test]
+    fn sqlite_config_carries_file_path() {
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "1", "name": "local", "engine": "sqlite", "host": "", "port": 0,
+            "username": "", "database": null, "sslMode": "disabled",
+            "trustServerCertificate": false, "filePath": "/tmp/app.db"
+        }))
+        .unwrap();
+        assert_eq!(config.engine, Engine::Sqlite);
+        assert_eq!(config.file_path.as_deref(), Some("/tmp/app.db"));
+        assert_eq!(
+            serde_json::to_value(Engine::Postgres).unwrap(),
+            serde_json::json!("postgres")
+        );
     }
 
     #[test]

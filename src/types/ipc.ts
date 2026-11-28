@@ -1,4 +1,4 @@
-export type Engine = "mysql" | "mssql";
+export type Engine = "mysql" | "mssql" | "postgres" | "sqlite";
 
 export type SslMode = "disabled" | "preferred" | "required";
 
@@ -13,6 +13,7 @@ export interface ConnectionConfig {
   sslMode: SslMode;
   trustServerCertificate: boolean;
   production: boolean;
+  filePath?: string | null;
 }
 
 export interface ConnectionInput extends ConnectionConfig {

@@ -35,6 +35,7 @@ fn fixture() -> Option<Fixture> {
         ssl_mode: SslMode::Disabled,
         trust_server_certificate: false,
         production: false,
+        file_path: None,
     };
     Some(Fixture { config, database })
 }

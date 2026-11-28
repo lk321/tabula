@@ -5,6 +5,8 @@ use sqlparser::dialect::Dialect;
 
 use super::mssql::MssqlDriver;
 use super::mysql::MySqlDriver;
+use super::postgres::PostgresDriver;
+use super::sqlite::SqliteDriver;
 use super::types::{
     ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, Engine, ObjectRef, Page, QueryOptions,
     ResultSet, ServerInfo,
@@ -30,5 +32,7 @@ pub fn create_driver(config: ConnectionConfig) -> AppResult<SharedDriver> {
     match config.engine {
         Engine::Mysql => Ok(Arc::new(MySqlDriver::new(config)?)),
         Engine::Mssql => Ok(Arc::new(MssqlDriver::new(config)?)),
+        Engine::Postgres => Ok(Arc::new(PostgresDriver::new(&config)?)),
+        Engine::Sqlite => Ok(Arc::new(SqliteDriver::new(&config)?)),
     }
 }

@@ -1,0 +1,265 @@
+mod convert;
+mod metadata;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use rusqlite::fallible_iterator::FallibleIterator;
+use rusqlite::{Batch, Connection, ErrorCode, InterruptHandle, OpenFlags};
+use tokio_util::sync::CancellationToken;
+
+use self::convert::{convert_value, kind_from_declared_type};
+use crate::db::driver::DatabaseDriver;
+use crate::db::types::{
+    ColumnInfo, ConnectionConfig, DatabaseInfo, DbObject, ObjectRef, Page, QueryOptions,
+    ResultColumn, ResultSet, ServerInfo,
+};
+use crate::error::{AppError, AppResult};
+
+pub struct SqliteDriver {
+    conn: Arc<Mutex<Connection>>,
+    interrupt: Arc<InterruptHandle>,
+}
+
+impl SqliteDriver {
+    pub fn new(config: &ConnectionConfig) -> AppResult<Self> {
+        let path = config
+            .file_path
+            .as_deref()
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| AppError::connection("choose a SQLite database file"))?;
+        let conn = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_URI,
+        )
+        .map_err(AppError::connection)?;
+        let interrupt = Arc::new(conn.get_interrupt_handle());
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            interrupt,
+        })
+    }
+
+    async fn with_conn<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Connection) -> AppResult<T> + Send + 'static,
+    ) -> AppResult<T> {
+        let conn = Arc::clone(&self.conn);
+        tokio::task::spawn_blocking(move || {
+            let guard = conn.lock().unwrap_or_else(PoisonError::into_inner);
+            work(&guard)
+        })
+        .await
+        .map_err(AppError::query)?
+    }
+}
+
+#[async_trait]
+impl DatabaseDriver for SqliteDriver {
+    async fn test_connection(&self) -> AppResult<ServerInfo> {
+        self.with_conn(|conn| {
+            let version: String = conn
+                .query_row("SELECT sqlite_version()", [], |row| row.get(0))
+                .map_err(query_error)?;
+            Ok(ServerInfo {
+                product: "SQLite".to_owned(),
+                version,
+            })
+        })
+        .await
+    }
+
+    async fn get_databases(&self) -> AppResult<Vec<DatabaseInfo>> {
+        self.with_conn(metadata::list_databases).await
+    }
+
+    async fn get_tables(&self, database: &str) -> AppResult<Vec<DbObject>> {
+        let database = database.to_owned();
+        self.with_conn(move |conn| metadata::list_objects(conn, &database))
+            .await
+    }
+
+    async fn get_columns(&self, object: &ObjectRef) -> AppResult<Vec<ColumnInfo>> {
+        let object = object.clone();
+        self.with_conn(move |conn| metadata::list_columns(conn, &object))
+            .await
+    }
+
+    async fn execute_query(&self, sql: &str, options: &QueryOptions) -> AppResult<Vec<ResultSet>> {
+        if options.cancel.is_cancelled() {
+            return Err(AppError::cancelled());
+        }
+        let sql = sql.to_owned();
+        let max_rows = options.max_rows;
+        let cancel = options.cancel.clone();
+        let interrupt = Arc::clone(&self.interrupt);
+        let watcher = tokio::spawn({
+            let cancel = cancel.clone();
+            async move {
+                cancel.cancelled().await;
+                interrupt.interrupt();
+            }
+        });
+        let result = self
+            .with_conn(move |conn| run_batch(conn, &sql, max_rows, &cancel))
+            .await;
+        watcher.abort();
+        if options.cancel.is_cancelled() && result.is_err() {
+            return Err(AppError::cancelled());
+        }
+        result
+    }
+
+    async fn fetch_rows(&self, object: &ObjectRef, page: Page) -> AppResult<ResultSet> {
+        let sql = page_sql(object, page);
+        let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
+        let sets = self
+            .with_conn(move |conn| run_batch(conn, &sql, limit, &CancellationToken::new()))
+            .await?;
+        sets.into_iter()
+            .next()
+            .ok_or_else(|| AppError::query("the query returned no result set"))
+    }
+
+    async fn search_objects(&self, term: &str, limit: u32) -> AppResult<Vec<DbObject>> {
+        let term = term.to_owned();
+        self.with_conn(move |conn| metadata::search_objects(conn, &term, limit))
+            .await
+    }
+
+    fn dialect(&self) -> &'static dyn sqlparser::dialect::Dialect {
+        &sqlparser::dialect::SQLiteDialect {}
+    }
+
+    async fn close(&self) {}
+}
+
+pub(super) fn query_error(error: rusqlite::Error) -> AppError {
+    match &error {
+        rusqlite::Error::SqliteFailure(failure, Some(message)) => {
+            AppError::query(format!("ERROR {}: {message}", failure.extended_code))
+        }
+        _ => AppError::query(error),
+    }
+}
+
+fn is_interrupt(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(failure, _) if failure.code == ErrorCode::OperationInterrupted
+    )
+}
+
+fn batch_error(error: rusqlite::Error) -> AppError {
+    if is_interrupt(&error) {
+        AppError::cancelled()
+    } else {
+        query_error(error)
+    }
+}
+
+pub(super) fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn page_sql(object: &ObjectRef, page: Page) -> String {
+    format!(
+        "SELECT * FROM {}.{} LIMIT {} OFFSET {}",
+        quote_ident(&object.database),
+        quote_ident(&object.name),
+        u64::from(page.limit) + 1,
+        page.offset
+    )
+}
+
+fn run_batch(
+    conn: &Connection,
+    sql: &str,
+    max_rows: usize,
+    cancel: &CancellationToken,
+) -> AppResult<Vec<ResultSet>> {
+    let mut sets = Vec::new();
+    let mut batch = Batch::new(conn, sql);
+    while let Some(mut stmt) = batch.next().map_err(batch_error)? {
+        if cancel.is_cancelled() {
+            return Err(AppError::cancelled());
+        }
+        let column_count = stmt.column_count();
+        if column_count == 0 {
+            let before = conn.total_changes();
+            stmt.execute([]).map_err(batch_error)?;
+            sets.push(ResultSet::affected(conn.total_changes() - before));
+            continue;
+        }
+        let columns: Vec<ResultColumn> = stmt
+            .columns()
+            .map(|column| {
+                let declared = column.decl_type().unwrap_or_default();
+                ResultColumn {
+                    name: column.name().to_owned(),
+                    data_type: declared.to_owned(),
+                    kind: kind_from_declared_type(declared),
+                }
+            })
+            .collect();
+        let mut rows = Vec::new();
+        let mut cursor = stmt.query([]).map_err(batch_error)?;
+        while let Some(row) = cursor.next().map_err(batch_error)? {
+            let values = (0..column_count)
+                .map(|index| row.get_ref(index).map(convert_value))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(batch_error)?;
+            rows.push(values);
+            if rows.len() > max_rows {
+                break;
+            }
+        }
+        sets.push(ResultSet::with_rows(columns, rows, max_rows));
+    }
+    Ok(sets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_ident_doubles_quotes() {
+        assert_eq!(quote_ident("we\"ird"), "\"we\"\"ird\"");
+    }
+
+    #[test]
+    fn page_sql_fetches_one_extra_row() {
+        let object = ObjectRef {
+            database: "main".to_owned(),
+            schema: None,
+            name: "or\"ders".to_owned(),
+        };
+        let page = Page {
+            offset: 10,
+            limit: 5,
+        };
+        assert_eq!(
+            page_sql(&object, page),
+            "SELECT * FROM \"main\".\"or\"\"ders\" LIMIT 6 OFFSET 10"
+        );
+    }
+
+    #[test]
+    fn missing_file_path_is_a_connection_error() {
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "1", "name": "lite", "engine": "sqlite", "host": "", "port": 0,
+            "username": "", "database": null, "sslMode": "disabled",
+            "trustServerCertificate": false
+        }))
+        .unwrap();
+        assert!(matches!(
+            SqliteDriver::new(&config),
+            Err(AppError::Connection(_))
+        ));
+    }
+}

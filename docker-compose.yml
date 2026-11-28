@@ -14,3 +14,10 @@ services:
       MSSQL_SA_PASSWORD: Tabula_Str0ng!
     ports:
       - "1433:1433"
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: tabula
+      POSTGRES_DB: tabula_test
+    ports:
+      - "5434:5432"

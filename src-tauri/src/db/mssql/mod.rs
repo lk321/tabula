@@ -220,6 +220,7 @@ mod tests {
             ssl_mode: SslMode::Preferred,
             trust_server_certificate: true,
             production: false,
+            file_path: None,
         }
     }
 

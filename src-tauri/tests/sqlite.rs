@@ -1,0 +1,348 @@
+use std::time::{Duration, Instant};
+
+use tabula_lib::db::driver::DatabaseDriver;
+use tabula_lib::db::sqlite::SqliteDriver;
+use tabula_lib::db::types::{
+    ColumnKind, ConnectionConfig, Engine, GuardKind, ObjectKind, ObjectRef, Page, QueryOptions,
+    SslMode,
+};
+use tabula_lib::db::value::Value;
+use tabula_lib::error::AppError;
+use tabula_lib::guard;
+use tokio_util::sync::CancellationToken;
+
+fn config(path: &std::path::Path) -> ConnectionConfig {
+    ConnectionConfig {
+        id: "sqlite-it".to_owned(),
+        name: "sqlite integration".to_owned(),
+        engine: Engine::Sqlite,
+        host: String::new(),
+        port: 0,
+        username: String::new(),
+        password: None,
+        database: None,
+        ssl_mode: SslMode::Disabled,
+        trust_server_certificate: false,
+        production: false,
+        file_path: Some(path.to_string_lossy().into_owned()),
+    }
+}
+
+fn driver() -> (tempfile::TempDir, SqliteDriver) {
+    let dir = tempfile::tempdir().unwrap();
+    let driver = SqliteDriver::new(&config(&dir.path().join("app.db"))).unwrap();
+    (dir, driver)
+}
+
+fn options(max_rows: usize) -> QueryOptions {
+    QueryOptions {
+        max_rows,
+        ..QueryOptions::default()
+    }
+}
+
+fn main_ref(name: &str) -> ObjectRef {
+    ObjectRef {
+        database: "main".to_owned(),
+        schema: None,
+        name: name.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn creates_the_file_and_reports_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fresh.db");
+    let driver = SqliteDriver::new(&config(&path)).unwrap();
+    let info = driver.test_connection().await.unwrap();
+    assert_eq!(info.product, "SQLite");
+    assert!(info.version.contains('.'));
+    driver
+        .execute_query("CREATE TABLE t(a)", &options(10))
+        .await
+        .unwrap();
+    assert!(path.exists());
+    drop(driver);
+    let reopened = SqliteDriver::new(&config(&path)).unwrap();
+    let sets = reopened
+        .execute_query(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 't'",
+            &options(10),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sets[0].rows[0][0], Value::Int(1));
+}
+
+#[tokio::test]
+async fn missing_file_path_is_rejected() {
+    let mut bad = config(std::path::Path::new("x"));
+    bad.file_path = None;
+    assert!(matches!(
+        SqliteDriver::new(&bad),
+        Err(AppError::Connection(_))
+    ));
+}
+
+#[tokio::test]
+async fn lists_databases_tables_views_and_columns() {
+    let (_dir, driver) = driver();
+    driver
+        .execute_query(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, tenant INTEGER NOT NULL, \
+             name TEXT, score REAL, avatar BLOB, born DATE, active BOOLEAN); \
+             CREATE VIEW active_users AS SELECT id, name FROM users;",
+            &options(10),
+        )
+        .await
+        .unwrap();
+    let databases = driver.get_databases().await.unwrap();
+    assert_eq!(databases.len(), 1);
+    assert_eq!(databases[0].name, "main");
+    assert!(!databases[0].is_system);
+
+    let objects = driver.get_tables("main").await.unwrap();
+    let table = objects.iter().find(|o| o.id.name == "users").unwrap();
+    assert_eq!(table.kind, ObjectKind::Table);
+    assert_eq!(table.id.database, "main");
+    let view = objects
+        .iter()
+        .find(|o| o.id.name == "active_users")
+        .unwrap();
+    assert_eq!(view.kind, ObjectKind::View);
+    assert!(objects.iter().all(|o| !o.id.name.starts_with("sqlite_")));
+
+    let columns = driver.get_columns(&main_ref("users")).await.unwrap();
+    let by_name = |name: &str| columns.iter().find(|c| c.name == name).unwrap();
+    assert_eq!(columns[0].name, "id");
+    assert!(by_name("id").primary_key);
+    assert!(!by_name("name").primary_key);
+    assert!(!by_name("tenant").nullable && by_name("name").nullable);
+    assert_eq!(by_name("id").kind, ColumnKind::Integer);
+    assert_eq!(by_name("name").kind, ColumnKind::Text);
+    assert_eq!(by_name("score").kind, ColumnKind::Float);
+    assert_eq!(by_name("avatar").kind, ColumnKind::Binary);
+    assert_eq!(by_name("born").kind, ColumnKind::Date);
+    assert_eq!(by_name("active").kind, ColumnKind::Bool);
+
+    let missing = driver.get_columns(&main_ref("nope")).await;
+    assert!(matches!(missing, Err(AppError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn multi_statement_batch_yields_one_result_set_per_statement() {
+    let (_dir, driver) = driver();
+    let sets = driver
+        .execute_query(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, label TEXT); \
+             INSERT INTO t (label) VALUES ('a'), ('b'), ('c'); \
+             SELECT id, label FROM t ORDER BY id; \
+             UPDATE t SET label = 'z' WHERE id > 1; \
+             SELECT count(*) AS n FROM t -- trailing comment",
+            &options(100),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sets.len(), 5);
+    assert_eq!(sets[0].rows_affected, Some(0));
+    assert_eq!(sets[1].rows_affected, Some(3));
+    assert_eq!(sets[2].columns.len(), 2);
+    assert_eq!(sets[2].rows.len(), 3);
+    assert_eq!(
+        sets[2].rows[0],
+        vec![Value::Int(1), Value::Text("a".to_owned())]
+    );
+    assert_eq!(sets[3].rows_affected, Some(2));
+    assert_eq!(sets[4].rows[0][0], Value::Int(3));
+    assert_eq!(sets[4].columns[0].name, "n");
+}
+
+#[tokio::test]
+async fn syntax_error_is_a_query_error() {
+    let (_dir, driver) = driver();
+    let error = driver
+        .execute_query("SELEC 1", &options(10))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AppError::Query(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn converts_every_storage_class() {
+    let (_dir, driver) = driver();
+    let sets = driver
+        .execute_query(
+            "SELECT 42, -7, 9223372036854775807, 1.5, 'héllo', x'DEAD01', NULL",
+            &options(10),
+        )
+        .await
+        .unwrap();
+    let row = &sets[0].rows[0];
+    assert_eq!(row[0], Value::Int(42));
+    assert_eq!(row[1], Value::Int(-7));
+    assert_eq!(row[2], Value::Int(i64::MAX));
+    assert_eq!(row[3], Value::Float(1.5));
+    assert_eq!(row[4], Value::Text("héllo".to_owned()));
+    assert_eq!(row[5], Value::Bytes(vec![0xde, 0xad, 0x01]));
+    assert_eq!(row[6], Value::Null);
+    let json = serde_json::to_value(row).unwrap();
+    assert_eq!(json[2], serde_json::json!("9223372036854775807"));
+    assert_eq!(json[5], serde_json::json!("0xDEAD01"));
+}
+
+#[tokio::test]
+async fn cancel_interrupts_a_long_recursive_query_and_the_next_query_works() {
+    let (_dir, driver) = driver();
+    let token = CancellationToken::new();
+    let canceller = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        canceller.cancel();
+    });
+    let started = Instant::now();
+    let error = driver
+        .execute_query(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4000000000) \
+             SELECT count(*) FROM c",
+            &QueryOptions {
+                max_rows: 10,
+                cancel: token,
+                ..QueryOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AppError::Cancelled(_)), "{error:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    let sets = driver
+        .execute_query("SELECT 1", &options(10))
+        .await
+        .unwrap();
+    assert_eq!(sets[0].rows[0][0], Value::Int(1));
+}
+
+#[tokio::test]
+async fn pre_cancelled_token_does_not_run() {
+    let (_dir, driver) = driver();
+    let token = CancellationToken::new();
+    token.cancel();
+    let error = driver
+        .execute_query(
+            "CREATE TABLE never (a)",
+            &QueryOptions {
+                max_rows: 10,
+                cancel: token,
+                ..QueryOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AppError::Cancelled(_)));
+    let sets = driver
+        .execute_query(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'never'",
+            &options(10),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sets[0].rows[0][0], Value::Int(0));
+}
+
+#[tokio::test]
+async fn fetch_rows_pages_with_has_more() {
+    let (_dir, driver) = driver();
+    driver
+        .execute_query(
+            "CREATE TABLE \"we\"\"ird\" (id INTEGER PRIMARY KEY); \
+             WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 25) \
+             INSERT INTO \"we\"\"ird\" SELECT n FROM s",
+            &options(10),
+        )
+        .await
+        .unwrap();
+    let object = main_ref("we\"ird");
+    let first = driver
+        .fetch_rows(
+            &object,
+            Page {
+                offset: 0,
+                limit: 10,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.rows.len(), 10);
+    assert!(first.has_more);
+    let last = driver
+        .fetch_rows(
+            &object,
+            Page {
+                offset: 20,
+                limit: 10,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(last.rows.len(), 5);
+    assert!(!last.has_more);
+    assert_eq!(last.rows[0][0], Value::Int(21));
+}
+
+#[tokio::test]
+async fn max_rows_truncates_and_flags_more() {
+    let (_dir, driver) = driver();
+    let sets = driver
+        .execute_query(
+            "WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 50) \
+             SELECT n FROM s",
+            &options(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sets[0].rows.len(), 5);
+    assert!(sets[0].has_more);
+}
+
+#[tokio::test]
+async fn search_escapes_wildcards_and_ranks_exact_matches() {
+    let (_dir, driver) = driver();
+    driver
+        .execute_query(
+            "CREATE TABLE orders (a); CREATE TABLE order_items (a); CREATE TABLE ordersXitems (a); \
+             CREATE VIEW order_view AS SELECT 1 AS a; CREATE TABLE unrelated (a)",
+            &options(10),
+        )
+        .await
+        .unwrap();
+    let found = driver.search_objects("order", 10).await.unwrap();
+    let names: Vec<&str> = found.iter().map(|o| o.id.name.as_str()).collect();
+    assert_eq!(names[0], "orders");
+    assert_eq!(names.len(), 4);
+    assert!(!names.contains(&"unrelated"));
+
+    let underscore = driver.search_objects("order_", 10).await.unwrap();
+    let names: Vec<&str> = underscore.iter().map(|o| o.id.name.as_str()).collect();
+    assert!(names.contains(&"order_items") && names.contains(&"order_view"));
+    assert!(!names.contains(&"ordersXitems"));
+
+    assert!(driver.search_objects("100%", 10).await.unwrap().is_empty());
+    assert_eq!(driver.search_objects("order", 2).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn guard_uses_the_sqlite_dialect() {
+    let (_dir, driver) = driver();
+    let warnings = guard::analyze("DELETE FROM users", driver.dialect(), false);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.kind == GuardKind::DeleteWithoutWhere),
+        "{warnings:?}"
+    );
+    let guarded = guard::analyze("DELETE FROM users WHERE id = 1", driver.dialect(), false);
+    assert_eq!(guarded.len(), 0);
+}

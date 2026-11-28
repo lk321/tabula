@@ -23,6 +23,7 @@ fn parse_ado(url: &str) -> ConnectionConfig {
         ssl_mode: SslMode::Preferred,
         trust_server_certificate: false,
         production: false,
+        file_path: None,
     };
     for pair in url.split(';').filter(|pair| !pair.trim().is_empty()) {
         let Some((key, value)) = pair.split_once('=') else {

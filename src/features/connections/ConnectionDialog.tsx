@@ -1,7 +1,6 @@
-import { useReducer, type ReactNode } from "react";
+import { useReducer } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -11,7 +10,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -29,24 +27,16 @@ import {
   toConnectionInput,
   validateForm,
 } from "./connectionForm";
+import { Field } from "./Field";
+import { FileSection } from "./FileSection";
 import { SecuritySection } from "./SecuritySection";
+import { ServerFields } from "./ServerFields";
 import { useSaveConnection, useTestConnection } from "./useConnectionMutations";
 
 interface ConnectionDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   connection: ConnectionConfig | null;
-}
-
-function Field({ label, id, children }: { label: string; id: string; children: ReactNode }) {
-  return (
-    <div className="grid gap-1">
-      <Label htmlFor={id} className="text-xs">
-        {label}
-      </Label>
-      {children}
-    </div>
-  );
 }
 
 function ConnectionForm({
@@ -99,75 +89,11 @@ function ConnectionForm({
           </SelectContent>
         </Select>
       </Field>
-      <div className="grid grid-cols-[1fr_6rem] gap-3">
-        <Field label="Host" id="conn-host">
-          <Input
-            id="conn-host"
-            value={form.host}
-            onChange={(e) => {
-              dispatch({ type: "set", field: "host", value: e.target.value });
-            }}
-          />
-        </Field>
-        <Field label="Port" id="conn-port">
-          <Input
-            id="conn-port"
-            inputMode="numeric"
-            value={form.port}
-            onChange={(e) => {
-              dispatch({ type: "set", field: "port", value: e.target.value });
-            }}
-          />
-        </Field>
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Username" id="conn-username">
-          <Input
-            id="conn-username"
-            autoComplete="off"
-            value={form.username}
-            onChange={(e) => {
-              dispatch({ type: "set", field: "username", value: e.target.value });
-            }}
-          />
-        </Field>
-        <Field label="Password" id="conn-password">
-          <Input
-            id="conn-password"
-            type="password"
-            autoComplete="new-password"
-            disabled={form.clearPassword}
-            placeholder={editing ? "Leave empty to keep current" : ""}
-            value={form.password}
-            onChange={(e) => {
-              dispatch({ type: "set", field: "password", value: e.target.value });
-            }}
-          />
-        </Field>
-      </div>
-      {editing && (
-        <div className="flex items-center gap-2">
-          <Checkbox
-            id="conn-clear-password"
-            checked={form.clearPassword}
-            onCheckedChange={(checked) => {
-              dispatch({ type: "setClearPassword", value: checked === true });
-            }}
-          />
-          <Label htmlFor="conn-clear-password" className="text-xs">
-            Clear saved password
-          </Label>
-        </div>
+      {form.engine === "sqlite" ? (
+        <FileSection form={form} dispatch={dispatch} />
+      ) : (
+        <ServerFields form={form} dispatch={dispatch} editing={editing} />
       )}
-      <Field label="Database (optional)" id="conn-database">
-        <Input
-          id="conn-database"
-          value={form.database}
-          onChange={(e) => {
-            dispatch({ type: "set", field: "database", value: e.target.value });
-          }}
-        />
-      </Field>
       <SecuritySection form={form} dispatch={dispatch} />
       <div className="text-destructive h-4 text-xs">{error}</div>
       <DialogFooter>
