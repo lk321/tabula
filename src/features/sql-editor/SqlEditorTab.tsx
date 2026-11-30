@@ -3,6 +3,7 @@ import CodeMirror, { EditorView, Prec, keymap } from "@uiw/react-codemirror";
 import { useMemo, useRef, useState } from "react";
 
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { getEditorHandle } from "@/features/commands/editorHandles";
 import { useEditorHandle } from "@/features/commands/useEditorHandle";
 import { HistoryPanel } from "@/features/history/HistoryPanel";
 import {
@@ -23,6 +24,7 @@ import { EditorToolbar } from "./EditorToolbar";
 import { GuardDialog } from "./GuardDialog";
 import { ResultsPanel } from "./ResultsPanel";
 import type { StatementLocator } from "./statementHighlight";
+import { useResultEditing } from "./useResultEditing";
 import { useRunQuery } from "./useRunQuery";
 
 function sqlToRun(view: EditorView, locate: StatementLocator): string {
@@ -52,6 +54,16 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
     [queryLanguage, engine, database, connectionId, queryClient],
   );
   const { locate } = editorLanguage;
+  const resultEditing = useResultEditing({
+    connectionId,
+    state,
+    tx: tab.tx,
+    language: capabilities.data?.queryLanguage,
+    engine,
+    database,
+    production,
+    request,
+  });
 
   const extensions = useMemo(
     () => [
@@ -60,15 +72,15 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
         keymap.of([
           {
             key: "Mod-Enter",
-            run: (view) => {
-              void request(sqlToRun(view, locate));
+            run: () => {
+              getEditorHandle(tab.id)?.run();
               return true;
             },
           },
           {
             key: "Mod-Shift-Enter",
-            run: (view) => {
-              void request(view.state.doc.toString());
+            run: () => {
+              getEditorHandle(tab.id)?.runAll();
               return true;
             },
           },
@@ -82,15 +94,15 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
         ]),
       ),
     ],
-    [editorLanguage, locate, request, stop],
+    [editorLanguage, tab.id, stop],
   );
 
   function onRunClick() {
-    if (viewRef.current) void request(sqlToRun(viewRef.current, locate));
+    if (viewRef.current) resultEditing.run(sqlToRun(viewRef.current, locate));
   }
 
   function onRunAllClick() {
-    if (viewRef.current) void request(viewRef.current.state.doc.toString());
+    if (viewRef.current) resultEditing.run(viewRef.current.state.doc.toString());
   }
 
   function changeHistory(open: boolean) {
@@ -174,9 +186,10 @@ export function SqlEditorTab({ tab }: { tab: SqlEditorTabState }) {
           </ResizablePanel>
           <ResizableHandle />
           <ResizablePanel defaultSize={55} minSize={15}>
-            <ResultsPanel state={state} connectionId={tab.connectionId} />
+            <ResultsPanel state={state} connectionId={tab.connectionId} edit={resultEditing.edit} />
           </ResizablePanel>
           {dialogs}
+          {resultEditing.dialog}
           <GuardDialog
             warnings={state.status === "confirming" ? state.warnings : null}
             production={production}

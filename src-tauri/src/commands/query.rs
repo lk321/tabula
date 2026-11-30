@@ -4,6 +4,7 @@ use tauri::State;
 
 use crate::db::driver::DatabaseDriver;
 use crate::db::rowquery::RowQuery;
+use crate::db::select_source::select_source;
 use crate::db::types::{
     Capabilities, DocumentQuery, GuardWarning, ObjectRef, Page, QueryOptions, QueryOutcome,
     ResultSet,
@@ -130,10 +131,16 @@ pub async fn execute_query(
         }
         None => None,
     };
+    let results = result?;
+    let source = match results.as_slice() {
+        [set] if !set.columns.is_empty() => select_source(&sql, driver.dialect()),
+        _ => None,
+    };
     Ok(QueryOutcome {
-        results: result?,
+        results,
         elapsed_ms,
         transaction,
+        source,
     })
 }
 

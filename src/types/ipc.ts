@@ -175,10 +175,18 @@ export interface TransactionInfo {
   statements: number;
 }
 
+export interface SelectSource {
+  table: string[];
+  wildcard: boolean;
+  columns: string[];
+  aliases: string[];
+}
+
 export interface QueryOutcome {
   results: ResultSet[];
   elapsedMs: number;
   transaction?: TransactionInfo | null;
+  source?: SelectSource | null;
 }
 
 export interface QueryOptions {

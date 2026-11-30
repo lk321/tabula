@@ -5,6 +5,7 @@ pub mod mssql;
 pub mod mysql;
 pub mod postgres;
 pub mod rowquery;
+pub mod select_source;
 pub mod session_guard;
 pub mod sqlite;
 pub mod types;

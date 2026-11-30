@@ -42,17 +42,19 @@ function TipButton({ label, keys, disabled, onClick, children }: TipButtonProps)
   );
 }
 
-function ReadOnlyBadge({ reason }: { reason: string }) {
+export function ReadOnlyBadge({ reason }: { reason: string }) {
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Badge variant="outline" className="text-muted-foreground gap-1 font-normal">
-          <Lock className="size-3" />
-          Read-only
-        </Badge>
-      </TooltipTrigger>
-      <TooltipContent>{reason}</TooltipContent>
-    </Tooltip>
+    <TooltipProvider delayDuration={400}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Badge variant="outline" className="text-muted-foreground shrink-0 gap-1 font-normal">
+            <Lock className="size-3" />
+            Read-only
+          </Badge>
+        </TooltipTrigger>
+        <TooltipContent>{reason}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   );
 }
 
@@ -60,17 +62,24 @@ interface EditToolbarProps {
   editing: Editing;
   connectionId: string;
   production: boolean;
-  onSettled: () => void;
+  onSettled?: () => void;
+  onApplied?: () => void;
 }
 
-export function EditToolbar({ editing, connectionId, production, onSettled }: EditToolbarProps) {
+export function EditToolbar({
+  editing,
+  connectionId,
+  production,
+  onSettled,
+  onApplied,
+}: EditToolbarProps) {
   const [reviewing, setReviewing] = useState<ChangeSet | null>(null);
   const { editability, isMongo } = editing;
   if (editability.status === "readonly") return <ReadOnlyBadge reason={editability.reason} />;
   if (editability.status === "pending") return null;
   return (
     <TooltipProvider delayDuration={400}>
-      <div className="flex items-center gap-0.5">
+      <div className="flex shrink-0 items-center gap-0.5">
         <TipButton
           label={isMongo ? "Insert a new document" : "Add a row"}
           keys={["Alt", "N"]}
@@ -102,8 +111,10 @@ export function EditToolbar({ editing, connectionId, production, onSettled }: Ed
           </>
         )}
         {editing.count > 0 && (
-          <div className="border-border ml-1 flex items-center gap-1.5 border-l pl-2">
-            <span className="font-medium text-amber-500">{changesLabel(editing.count)}</span>
+          <div className="border-border ml-1 flex shrink-0 items-center gap-1.5 border-l pl-2">
+            <span className="font-medium whitespace-nowrap text-amber-500 tabular-nums">
+              {changesLabel(editing.count)}
+            </span>
             <Button variant="ghost" size="sm" className="h-7 gap-1" onClick={editing.discard}>
               <Undo2 className="size-3.5" />
               Discard
@@ -132,8 +143,11 @@ export function EditToolbar({ editing, connectionId, production, onSettled }: Ed
         onApplied={() => {
           editing.discard();
           setReviewing(null);
+          onApplied?.();
         }}
-        onSettled={onSettled}
+        onSettled={() => {
+          onSettled?.();
+        }}
       />
     </TooltipProvider>
   );

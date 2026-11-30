@@ -6,7 +6,8 @@ import { ExportMenu } from "@/features/export/ExportMenu";
 import { ResultViewer } from "@/features/result-grid/ResultViewer";
 import type { QueryOutcome, ResultSet } from "@/types/ipc";
 
-import type { RunState, Settled } from "./runMachine";
+import { visibleState, type RunState } from "./runMachine";
+import type { ResultEdit } from "./useResultEditing";
 
 const TIMER_INTERVAL_MS = 100;
 
@@ -87,12 +88,18 @@ function FailureNotice({ message, cancelled }: { message: string; cancelled: boo
   );
 }
 
-function ResultTabs({ outcome, connectionId }: { outcome: QueryOutcome; connectionId: string }) {
+interface ResultTabsProps {
+  outcome: QueryOutcome;
+  connectionId: string;
+  edit: ResultEdit | null;
+}
+
+function ResultTabs({ outcome, connectionId, edit }: ResultTabsProps) {
   const [active, setActive] = useState("0");
   const shown = outcome.results.at(Number(active)) ?? null;
   return (
     <Tabs value={active} onValueChange={setActive} className="min-h-0 flex-1 gap-0">
-      <div className="flex shrink-0 items-center pr-2">
+      <div className="flex shrink-0 items-center gap-2 pr-2 text-xs">
         <TabsList variant="line" className="h-8 flex-1 justify-start px-2">
           {outcome.results.map((result, index) => (
             <TabsTrigger
@@ -104,6 +111,7 @@ function ResultTabs({ outcome, connectionId }: { outcome: QueryOutcome; connecti
             </TabsTrigger>
           ))}
         </TabsList>
+        {edit?.toolbar}
         <ExportMenu
           result={shown}
           connectionId={connectionId}
@@ -116,8 +124,11 @@ function ResultTabs({ outcome, connectionId }: { outcome: QueryOutcome; connecti
           key={`content-${String(index)}-${String(result.columns.length)}`}
           value={String(index)}
           className="min-h-0"
+          onKeyDown={edit?.onKeyDown}
         >
-          {result.columns.length > 0 ? (
+          {edit ? (
+            <ResultViewer result={edit.result} editing={edit.grid} />
+          ) : result.columns.length > 0 ? (
             <ResultViewer result={result} />
           ) : (
             <div className="text-muted-foreground p-3 text-xs">
@@ -130,13 +141,13 @@ function ResultTabs({ outcome, connectionId }: { outcome: QueryOutcome; connecti
   );
 }
 
-function visibleState(state: RunState): Settled {
-  if (state.status === "checking" || state.status === "confirming") return state.previous;
-  if (state.status === "running") return { status: "idle" };
-  return state;
+interface ResultsPanelProps {
+  state: RunState;
+  connectionId: string;
+  edit: ResultEdit | null;
 }
 
-export function ResultsPanel({ state, connectionId }: { state: RunState; connectionId: string }) {
+export function ResultsPanel({ state, connectionId, edit }: ResultsPanelProps) {
   const shown = visibleState(state);
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -145,7 +156,12 @@ export function ResultsPanel({ state, connectionId }: { state: RunState; connect
         <FailureNotice message={shown.message} cancelled={shown.cancelled} />
       )}
       {shown.status === "done" && (
-        <ResultTabs key={shown.startedAt} outcome={shown.outcome} connectionId={connectionId} />
+        <ResultTabs
+          key={shown.startedAt}
+          outcome={shown.outcome}
+          connectionId={connectionId}
+          edit={edit}
+        />
       )}
     </div>
   );

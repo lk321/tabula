@@ -2,7 +2,7 @@ import type { GuardWarning, QueryOutcome } from "@/types/ipc";
 
 export type Settled =
   | { status: "idle" }
-  | { status: "done"; outcome: QueryOutcome; startedAt: number }
+  | { status: "done"; outcome: QueryOutcome; startedAt: number; sql: string }
   | { status: "failed"; message: string; cancelled: boolean };
 
 export type RunState =
@@ -60,9 +60,20 @@ export function runReducer(state: RunState, action: RunAction): RunState {
       return { status: "failed", message: action.message, cancelled: false };
     case "finished":
       if (state.status !== "running" || state.queryId !== action.queryId) return state;
-      return { status: "done", outcome: action.outcome, startedAt: state.startedAt };
+      return {
+        status: "done",
+        outcome: action.outcome,
+        startedAt: state.startedAt,
+        sql: state.sql,
+      };
     case "failed":
       if (state.status !== "running" || state.queryId !== action.queryId) return state;
       return { status: "failed", message: action.message, cancelled: action.cancelled };
   }
+}
+
+export function visibleState(state: RunState): Settled {
+  if (state.status === "checking" || state.status === "confirming") return state.previous;
+  if (state.status === "running") return { status: "idle" };
+  return state;
 }

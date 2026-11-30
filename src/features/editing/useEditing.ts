@@ -19,7 +19,7 @@ import {
   type PendingAction,
   type PendingState,
 } from "./pending";
-import { useEditability, type Editability } from "./useEditability";
+import type { Editability } from "./useEditability";
 
 interface Selection {
   ids: string[];
@@ -63,21 +63,22 @@ export interface Editing {
 }
 
 interface EditingInput {
-  connectionId: string;
   object: ObjectRef;
   language: QueryLanguage | undefined;
   result: ResultSet | undefined;
-  onDirtyChange: (dirty: boolean) => void;
+  editability: Editability;
+  editableColumns?: readonly boolean[];
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function useEditing({
-  connectionId,
   object,
   language,
   result,
+  editability,
+  editableColumns,
   onDirtyChange,
 }: EditingInput): Editing {
-  const editability = useEditability(connectionId, object, language);
   const [state, setState] = useState<PendingState>(EMPTY_PENDING);
 
   const latest = useRef(EMPTY_PENDING);
@@ -89,7 +90,7 @@ export function useEditing({
     latest.current = next;
     setState(next);
     const dirty = pendingCount(next) > 0;
-    if (dirty !== pendingCount(before) > 0) onDirtyChange(dirty);
+    if (dirty !== pendingCount(before) > 0) onDirtyChange?.(dirty);
   }
 
   const [selection, setSelection] = useState<Selection>(NO_SELECTION);
@@ -101,6 +102,9 @@ export function useEditing({
   const documents =
     editable && isMongo && result.documents ? buildDocumentDisplay(result.documents, state) : null;
   const meta = display?.meta ?? [];
+  const columnEditable = (result?.columns ?? []).map(
+    (column, index) => !BINARY.has(column.kind) && (editableColumns?.[index] ?? true),
+  );
 
   function onRowClick(row: number, mode: RowClickMode) {
     if (row < 0 || row >= meta.length) return;
@@ -131,7 +135,7 @@ export function useEditing({
       if (!selected.has(entry.id) || entry.status === "deleted") return;
       const values: Record<string, CellValue> = {};
       display.result.columns.forEach((column, position) => {
-        const skip = keyColumns.includes(column.name) || BINARY.has(column.kind);
+        const skip = keyColumns.includes(column.name) || !columnEditable[position];
         if (!skip && !entry.unset.has(position))
           values[column.name] = display.result.rows[index][position];
       });
@@ -190,7 +194,7 @@ export function useEditing({
   const gridEditing: GridEditing | null = display
     ? {
         meta: display.meta,
-        editable: display.result.columns.map((column) => !BINARY.has(column.kind)),
+        editable: columnEditable,
         onEdit,
         onRowClick,
         onDeleteRows: deleteSelected,

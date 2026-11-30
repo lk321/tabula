@@ -5,6 +5,7 @@ import { useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { EditToolbar } from "@/features/editing/EditToolbar";
 import { useDiscardGuard } from "@/features/editing/useDiscardGuard";
+import { useEditability } from "@/features/editing/useEditability";
 import { useEditing } from "@/features/editing/useEditing";
 import { ExportMenu } from "@/features/export/ExportMenu";
 import { ResultViewer } from "@/features/result-grid/ResultViewer";
@@ -64,11 +65,13 @@ export function DataViewTab({ tab }: { tab: DataViewTabState }) {
   const [shown, setShown] = useState<ResultSet | undefined>(data);
   if (data && !isPlaceholderData && data !== shown) setShown(data);
   const result = shown ?? data;
+  const language = capabilities.data?.queryLanguage;
+  const editability = useEditability(tab.connectionId, tab.object, language);
   const editing = useEditing({
-    connectionId: tab.connectionId,
     object: tab.object,
-    language: capabilities.data?.queryLanguage,
+    language,
     result,
+    editability,
     onDirtyChange: (dirty) => {
       tabsDispatch({ type: "setDirty", tabId: tab.id, dirty });
     },

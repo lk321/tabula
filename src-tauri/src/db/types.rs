@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+use super::select_source::SelectSource;
 use super::value::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -294,6 +295,7 @@ pub struct QueryOutcome {
     pub results: Vec<ResultSet>,
     pub elapsed_ms: u64,
     pub transaction: Option<TransactionInfo>,
+    pub source: Option<SelectSource>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
