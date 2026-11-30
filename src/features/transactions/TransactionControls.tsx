@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { shortcutLabel } from "@/features/commands/registry";
 import type { SqlEditorTabState } from "@/features/workspace/tabs";
 import { cn } from "@/lib/utils";
@@ -15,8 +16,11 @@ interface TransactionControlsProps {
   running: boolean;
 }
 
-const MODE_TIP =
-  "Auto-commit applies each statement immediately. Manual keeps statements in an open transaction until you commit or roll back.";
+const MODE_TIPS = {
+  Auto: "Auto-commit: each statement is saved immediately.",
+  Manual:
+    "Manual: statements run inside a transaction that stays open until you Commit or Roll back.",
+} as const;
 
 export function TransactionControls({ tab, supported, running }: TransactionControlsProps) {
   const { tx, commit, rollback, setManual, setAuto } = useTransactionActions(tab);
@@ -30,32 +34,35 @@ export function TransactionControls({ tab, supported, running }: TransactionCont
   }
 
   return (
-    <>
+    <TooltipProvider delayDuration={400}>
       <div
         role="radiogroup"
         aria-label="Transaction mode"
-        title={MODE_TIP}
         className="border-border bg-muted/40 flex h-6 items-center rounded-md border p-0.5 text-[11px]"
       >
         {(["Auto", "Manual"] as const).map((label) => {
           const selected = (label === "Manual") === view.manual;
           return (
-            <button
-              key={label}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              disabled={running}
-              onClick={label === "Manual" ? setManual : chooseAuto}
-              className={cn(
-                "rounded-sm px-2 leading-none",
-                selected
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {label}
-            </button>
+            <Tooltip key={label}>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={running}
+                  onClick={label === "Manual" ? setManual : chooseAuto}
+                  className={cn(
+                    "rounded-sm px-2 leading-none",
+                    selected
+                      ? "bg-background text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {label}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-64">{MODE_TIPS[label]}</TooltipContent>
+            </Tooltip>
           );
         })}
       </div>
@@ -121,6 +128,6 @@ export function TransactionControls({ tab, supported, running }: TransactionCont
           setConfirmingAuto(false);
         }}
       />
-    </>
+    </TooltipProvider>
   );
 }
